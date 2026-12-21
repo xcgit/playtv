@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">投影仪助手</string>
+    <string name="channel_name">助手服务</string>
+    <string name="channel_desc">文件传输与软件管理服务运行中</string>
+    <string name="notify_title">投影仪助手运行中</string>
+    <string name="notify_text">手机连接同一 WiFi 后可访问管理页面</string>
+    <string name="accessibility_desc">用于手机浏览器遥控投影仪：返回、主页、最近任务、音量等。启用后你可以在手机网页上操作投影仪。</string>
+</resources>

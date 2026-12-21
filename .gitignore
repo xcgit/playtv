@@ -1,0 +1,26 @@
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# 本地上传临时文件
+uploads/
+
+# Gradle / Android 构建缓存（无斜杠模式匹配任意层级）
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# PPSSPP 源码树：不参与构建，核心已预编译为 so 放入 jniLibs
+android/third_party/ppsspp/
+android/third_party/ppsspp.tar.gz
+*.tar.gz
+
+# mGBA 中间产物与测试资源
+android/third_party/mgba/cinema/
+android/third_party/mgba/src/platform/

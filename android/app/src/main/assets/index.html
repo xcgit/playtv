@@ -1,0 +1,1307 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#4F46E5">
+<title>投影仪助手</title>
+<style>
+:root{--primary:#4F46E5;--primary2:#7C3AED;--bg:#F4F5FA;--card:#fff;--text:#1F2430;--muted:#8B93A7;--line:#E9ECF3;--ok:#10B981;--danger:#EF4444;--shadow:0 2px 10px rgba(31,36,48,.06)}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);font-size:15px;line-height:1.5}
+.app{max-width:640px;margin:0 auto;min-height:100vh;padding-bottom:76px}
+.hdr{background:linear-gradient(135deg,#4F46E5,#7C3AED);color:#fff;padding:22px 18px 28px;border-radius:0 0 26px 26px;box-shadow:0 8px 26px rgba(79,70,229,.28)}
+.hdr-top{display:flex;justify-content:space-between;align-items:center}
+.hdr h1{font-size:22px;font-weight:800;letter-spacing:.5px}
+.hdr p{font-size:13px;opacity:.85;margin-top:3px}
+.hdr-icon{font-size:38px;filter:drop-shadow(0 2px 4px rgba(0,0,0,.2))}
+.addr-card{margin-top:18px;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);border-radius:16px;padding:14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.addr-left{flex:1;min-width:140px}
+.addr-label{font-size:12px;opacity:.85}
+.addr-url{font-size:15px;font-weight:800;margin-top:2px;word-break:break-all;letter-spacing:.2px}
+.btn-copy{background:#fff;color:var(--primary);border:none;border-radius:10px;padding:8px 11px;font-weight:700;font-size:12px;cursor:pointer;white-space:nowrap}
+.btn-copy:active{transform:scale(.95)}
+.qr-wrap{width:68px;height:68px;background:#fff;border-radius:10px;padding:4px;display:flex;align-items:center;justify-content:center;flex:none}
+.qr-wrap img{width:100%;height:100%;image-rendering:pixelated}
+.tab-page{display:none;animation:fade .2s ease}
+.tab-page.active{display:block}
+@keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.upload-zone{background:var(--card);border:2px dashed #C7D2FE;border-radius:18px;padding:30px 18px;text-align:center;margin:18px 16px;cursor:pointer;transition:.15s}
+.upload-zone:active{transform:scale(.98);background:#EEF2FF}
+.upload-icon{font-size:44px}
+.upload-title{font-weight:800;font-size:17px;margin-top:6px}
+.upload-sub{font-size:12px;color:var(--muted);margin-top:5px}
+.upload-tip{font-size:11px;color:var(--muted);margin-top:8px;line-height:1.5;opacity:.85;padding:0 8px}
+.up-item{background:var(--card);border-radius:12px;padding:12px;margin:0 16px 10px;box-shadow:var(--shadow)}
+.up-row{display:flex;justify-content:space-between;font-size:13px;margin-bottom:7px;gap:8px}
+.up-name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.up-pct{color:var(--primary);font-weight:800;white-space:nowrap}
+.up-bar{height:6px;background:var(--line);border-radius:4px;overflow:hidden}
+.up-fill{height:100%;width:0;background:linear-gradient(90deg,#4F46E5,#7C3AED);transition:width .15s}
+.up-install{display:inline-block;margin-top:10px;background:var(--primary);color:#fff;border:none;border-radius:9px;padding:8px 16px;font-size:13px;font-weight:800;cursor:pointer}
+.up-install:active{transform:scale(.96)}
+/* 遥控器 */
+.rm-wrap{padding:14px 16px}
+.rm-status{border-radius:12px;padding:11px 13px;font-size:12px;line-height:1.6;margin-bottom:14px;display:flex;align-items:center;gap:10px}
+.rm-status.on{background:#ECFDF5;border:1px solid #A7F3D0;color:#065F46}
+.rm-status.off{background:#FFFBEB;border:1px solid #FDE68A;color:#92400E}
+.rm-status .rm-dot{width:9px;height:9px;border-radius:50%;flex:none}
+.rm-status.on .rm-dot{background:#10B981}
+.rm-status.off .rm-dot{background:#F59E0B}
+.rm-status button{margin-left:auto;background:#4F46E5;color:#fff;border:none;border-radius:8px;padding:7px 12px;font-size:12px;font-weight:800;cursor:pointer;white-space:nowrap}
+.rm-group{background:var(--card);border-radius:16px;padding:14px;margin-bottom:14px;box-shadow:var(--shadow)}
+.rm-group h3{margin:0 0 4px;font-size:14px;color:var(--text)}
+.rm-group .rm-hint{font-size:11px;color:var(--muted);margin-bottom:12px}
+.rm-nav{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}
+.rm-key{background:linear-gradient(180deg,#fff,#f0f1f6);border:1px solid #dcdfe8;border-radius:12px;padding:13px 4px;text-align:center;cursor:pointer;box-shadow:0 2px 5px rgba(0,0,0,.08);user-select:none}
+.rm-key:active{transform:scale(.93);background:#e5e7ef}
+.rm-key .rm-ic{font-size:22px;line-height:1.2}
+.rm-key .rm-lb{font-size:10px;color:#6B6E7D;font-weight:700;margin-top:5px}
+.rm-key.locked{opacity:.62}
+.rm-key.wide{grid-column:span 2}
+.rm-vol{display:flex;align-items:center;gap:12px}
+.rm-vol .rm-vbtn{width:46px;height:46px;border-radius:12px;background:linear-gradient(180deg,#fff,#f0f1f6);border:1px solid #dcdfe8;font-size:20px;font-weight:800;cursor:pointer;flex:none;box-shadow:0 2px 5px rgba(0,0,0,.08)}
+.rm-vol .rm-vbtn:active{transform:scale(.93)}
+.rm-vol input[type=range]{flex:1;accent-color:#4F46E5;height:6px}
+.rm-vol .rm-vnum{font-size:13px;font-weight:800;color:#4F46E5;min-width:52px;text-align:right}
+.quick-stats{display:flex;gap:10px;margin:14px 16px}
+.stat{flex:1;background:var(--card);border-radius:12px;padding:12px 8px;text-align:center;box-shadow:var(--shadow)}
+.stat-v{font-size:16px;font-weight:800;color:var(--primary)}
+.stat-l{font-size:11px;color:var(--muted);margin-top:3px}
+.section-head{display:flex;justify-content:space-between;align-items:center;padding:18px 16px 8px}
+.section-head h2{font-size:17px;font-weight:800}
+.section-head button{border:none;background:#fff;border-radius:9px;padding:6px 12px;font-size:13px;color:var(--primary);box-shadow:var(--shadow);cursor:pointer;font-weight:600}
+.file-card{background:var(--card);border-radius:14px;padding:12px;margin:0 16px 10px;display:flex;align-items:center;gap:10px;box-shadow:var(--shadow)}
+.file-icon{font-size:28px;width:38px;text-align:center;flex:none}
+.file-main{flex:1;min-width:0}
+.file-name{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file-meta{font-size:12px;color:var(--muted);margin-top:3px}
+.file-ops{display:flex;flex-direction:column;gap:5px;flex:none}
+.op{font-size:12px;padding:5px 10px;border:1px solid var(--line);background:#fff;border-radius:8px;cursor:pointer;color:var(--text);font-weight:600;min-width:52px}
+.op.install{background:var(--primary);color:#fff;border-color:var(--primary)}
+.op.danger{color:var(--danger);border-color:#FECACA}
+.op:active{transform:scale(.94)}
+.app-card{background:var(--card);border-radius:14px;padding:14px 16px;margin:0 16px 10px;display:flex;align-items:center;gap:12px;box-shadow:var(--shadow)}
+.app-ic{font-size:24px;flex:none}
+.app-pkg{flex:1;min-width:0;font-size:13px;word-break:break-all;color:#4B5563}
+.empty{text-align:center;color:var(--muted);padding:46px 16px;font-size:14px}
+.path-bar{margin:8px 16px;background:#EEF2FF;color:#4F46E5;border-radius:10px;padding:9px 12px;font-size:12px;word-break:break-all;font-weight:600}
+.browse-item{background:var(--card);border-radius:12px;padding:12px;margin:0 16px 8px;display:flex;align-items:center;gap:10px;box-shadow:var(--shadow);cursor:pointer}
+.browse-item .bi{font-size:26px;flex:none;width:30px;text-align:center}
+.browse-item .bm{flex:1;min-width:0}
+.browse-item .bn{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.browse-item .bm2{font-size:12px;color:var(--muted);margin-top:2px}
+.browse-item .bop{flex:none}
+.info-card,.help-card{background:var(--card);border-radius:14px;padding:16px;margin:12px 16px;box-shadow:var(--shadow)}
+.clip-input{width:100%;min-height:70px;border:1px solid var(--line);border-radius:10px;padding:10px;font-size:14px;font-family:inherit;resize:vertical;background:#F8F9FC;color:var(--text)}
+.clip-btns{display:flex;gap:8px;margin-top:10px}
+.clip-btns button{flex:1;border:none;border-radius:9px;padding:9px;font-size:13px;font-weight:700;cursor:pointer}
+.clip-send{background:var(--primary);color:#fff}
+.clip-get{background:#EEF2FF;color:var(--primary)}
+.info-card h3,.help-card h3{font-size:15px;font-weight:800;margin-bottom:10px}
+.info-row{display:flex;justify-content:space-between;font-size:13px;padding:7px 0;border-bottom:1px solid var(--line)}
+.info-row:last-child{border-bottom:none}
+.info-row span:last-child{color:var(--muted);font-weight:600}
+.help-card ol{padding-left:20px;font-size:13px;color:#4B5563}
+.help-card li{margin-bottom:9px}
+.help-card code{background:#F3F4F6;padding:2px 6px;border-radius:4px;font-size:12px;word-break:break-all;color:#4F46E5}
+.status-card{background:var(--card);border-radius:14px;padding:14px 16px;margin:12px 16px;box-shadow:var(--shadow);display:flex;align-items:center;gap:12px}
+.status-dot{width:12px;height:12px;border-radius:50%;flex:none;box-shadow:0 0 0 4px rgba(0,0,0,.04)}
+.status-dot.on{background:var(--ok)}.status-dot.off{background:var(--muted)}
+.status-main{flex:1;min-width:0}
+.status-title{font-weight:800;font-size:14px}
+.status-sub{font-size:12px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.status-btns{display:flex;flex-direction:column;gap:5px;flex:none}
+.game-card{background:var(--card);border-radius:14px;padding:12px;margin:0 16px 10px;display:flex;align-items:center;gap:11px;box-shadow:var(--shadow)}
+.game-ic{font-size:30px;width:40px;text-align:center;flex:none}
+.game-cover{width:44px;height:44px;border-radius:8px;object-fit:cover;flex:none;background:#EEF2FF}
+.game-played{display:inline-block;background:#ECFDF5;color:#059669;font-size:10px;font-weight:700;padding:1px 6px;border-radius:6px;margin-left:6px;vertical-align:middle}
+.game-main{flex:1;min-width:0}
+.game-title{font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.game-meta{font-size:12px;color:var(--muted);margin-top:3px}
+.btn-play{background:linear-gradient(135deg,#10B981,#059669);color:#fff;border:none;border-radius:9px;padding:9px 14px;font-weight:800;font-size:13px;cursor:pointer;white-space:nowrap}
+.btn-play:active{transform:scale(.95)}
+/* 游戏分类筛选条 */
+.game-filter{display:flex;gap:8px;overflow-x:auto;padding:2px 16px 10px;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.game-filter::-webkit-scrollbar{display:none}
+.gf-chip{flex:none;border:1px solid var(--line);background:#fff;border-radius:999px;padding:7px 14px;font-size:13px;font-weight:800;color:#6B7280;cursor:pointer;white-space:nowrap;transition:.12s}
+.gf-chip .gf-n{font-size:11px;margin-left:5px;opacity:.8;font-weight:700}
+.gf-chip.active{color:#fff;border-color:transparent;box-shadow:0 3px 10px rgba(0,0,0,.14)}
+.gf-chip.active[data-plat=all]{background:linear-gradient(135deg,#4F46E5,#7C3AED)}
+.gf-chip.active[data-plat=gba]{background:#059669}
+.gf-chip.active[data-plat=psp]{background:#5b4fd6}
+.gf-chip.active[data-plat=ps1]{background:#dc2626}
+.gf-chip.active[data-plat=nds]{background:#2563eb}
+.game-group-title{display:flex;align-items:center;gap:8px;padding:14px 16px 4px;font-size:14px;font-weight:800;color:#374151}
+.game-group-title .ggt-bar{width:4px;height:15px;border-radius:3px;flex:none}
+.game-group-title .ggt-n{font-size:11px;color:#9AA1B1;font-weight:600;margin-left:auto;padding-right:16px}
+/* ===== 卡带风格游戏库（深色） ===== */
+.cart-vault{background:radial-gradient(circle at 50% 28%,#262d42 0%,#161b2b 58%,#0e111c 100%);border-radius:20px;margin:2px 12px 16px;padding:6px 6px 18px;box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 10px 28px rgba(0,0,0,.28)}
+.cart-filter{padding:10px 10px 2px}
+.cart-filter .gf-chip{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.14);color:#aab3c9}
+.cart-filter .gf-chip.active[data-plat=all]{background:linear-gradient(135deg,#6366f1,#a855f7)}
+.cart-filter .gf-chip.active[data-plat=gba]{background:#059669}
+.cart-filter .gf-chip.active[data-plat=psp]{background:#6d5efc}
+.cart-filter .gf-chip.active[data-plat=ps1]{background:#ef4444}
+.cart-filter .gf-chip.active[data-plat=nds]{background:#3b82f6}
+.cart-vault .game-group-title{color:#e2e7f4;padding:14px 12px 2px}
+.cart-vault .game-group-title .ggt-n{color:#8891a8}
+.cart-vault .empty{color:#98a1b8}
+.cart-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:18px 10px;padding:12px 10px 4px}
+.cart-item{position:relative;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:transform .15s}
+.cart-item:active{transform:translateY(-3px) scale(1.02)}
+.cart-shell{position:relative;width:100%;aspect-ratio:.82;border-radius:11px 11px 6px 6px;padding:9px 9px 0;display:flex;flex-direction:column;overflow:hidden;background:linear-gradient(150deg,#eef0f5 0%,#cbd0db 42%,#aeb4c2 100%);box-shadow:0 10px 18px rgba(0,0,0,.45),inset 0 1px 1px rgba(255,255,255,.9),inset 0 -2px 4px rgba(0,0,0,.22)}
+.cart-shell::before{content:'';position:absolute;top:5px;left:10px;width:34%;height:3px;border-radius:2px;background:rgba(255,255,255,.75);box-shadow:0 1px 1px rgba(0,0,0,.12)}
+.cart-shell.gba{background:linear-gradient(150deg,#eef0f5 0%,#cbd0db 42%,#aeb4c2 100%)}
+.cart-shell.psp{background:linear-gradient(150deg,#3a3f4d 0%,#222632 55%,#141821 100%)}
+.cart-shell.ps1{background:linear-gradient(150deg,#dfe2e8 0%,#a9afbb 55%,#8b919e 100%)}
+.cart-shell.nds{background:linear-gradient(150deg,#ffffff 0%,#e2e6ee 55%,#c7ccd8 100%)}
+.cart-label{flex:1;background:#f8f9fb;border-radius:3px;box-shadow:inset 0 0 0 1px rgba(0,0,0,.14),0 1px 3px rgba(0,0,0,.25);overflow:hidden;display:flex;align-items:center;justify-content:center;position:relative}
+.cart-shell.psp .cart-label{box-shadow:inset 0 0 0 1px rgba(255,255,255,.16),0 1px 4px rgba(0,0,0,.5)}
+.cart-label img{width:100%;height:100%;object-fit:cover;display:block}
+.cart-label .cl-ph{font-size:32px;opacity:.35}
+.cart-pins{height:13px;margin:7px -9px 0;background:repeating-linear-gradient(90deg,#d4af37 0 4px,#b8860b 4px 6px,#c9a227 6px 7px,transparent 7px 9px);border-radius:0 0 5px 5px;position:relative;box-shadow:inset 0 2px 2px rgba(0,0,0,.35)}
+.cart-pins::after{content:'';position:absolute;left:0;right:0;top:0;height:4px;background:linear-gradient(#1b1e28,#2a2e3c)}
+.cart-name{color:#e8ebf5;font-size:12px;font-weight:700;text-align:center;margin-top:9px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cart-meta{color:#8890a8;font-size:10px;text-align:center;margin-top:2px}
+.cart-item .cart-del{position:absolute;top:5px;right:5px;z-index:3;width:22px;height:22px;border-radius:50%;background:rgba(10,12,20,.72);color:#fff;border:none;font-size:13px;line-height:22px;text-align:center;cursor:pointer;opacity:.85;transition:.15s}
+.pad-entry{background:linear-gradient(135deg,#4F46E5,#7C3AED);border-radius:16px;padding:16px;margin:14px 16px;color:#fff;cursor:pointer;box-shadow:0 6px 18px rgba(79,70,229,.3)}
+.pad-entry:active{transform:scale(.98)}
+.pad-entry .pe-top{display:flex;align-items:center;gap:12px}
+.pad-entry .pe-ic{font-size:34px}
+.pad-entry .pe-title{font-weight:800;font-size:16px}
+.pad-entry .pe-sub{font-size:12px;opacity:.9;margin-top:3px;line-height:1.5}
+.pad-entry .pe-go{margin-left:auto;font-size:22px;opacity:.9}
+/* ===== 掌机手柄层：浅色外壳 + 深灰立体按键（参考掌机设计） ===== */
+.pad-overlay{position:fixed;inset:0;z-index:999;background:radial-gradient(ellipse at 50% 0%,#313545,#0d0e16);display:none;user-select:none;-webkit-user-select:none;touch-action:none;padding:8px;overflow:hidden}
+.pad-overlay.show{display:flex}
+.console{position:relative;width:100%;height:100%;max-width:1400px;margin:0 auto;border-radius:30px;background:linear-gradient(155deg,#fcfcfa 0%,#ededE9 50%,#deded8 100%);box-shadow:0 20px 50px rgba(0,0,0,.55),inset 0 2px 3px rgba(255,255,255,.95),inset 0 -4px 10px rgba(0,0,0,.12);display:flex;flex-direction:column;padding:10px;overflow:hidden}
+.console::before{content:"";position:absolute;inset:6px;border-radius:25px;border:1px solid rgba(255,255,255,.55);pointer-events:none}
+.console-top{display:flex;align-items:center;gap:8px;color:#8a8e9b;font-size:11px;font-weight:700;padding:2px 8px 8px;flex:none;z-index:1}
+.console-top .ct-title{font-size:13px;color:#414551}
+.console-top .ct-stat{margin-left:4px;color:#a3a8b4;font-weight:600}
+.ct-close{margin-left:auto;background:rgba(0,0,0,.06);color:#55596a;border:none;border-radius:9px;padding:6px 12px;font-weight:800;font-size:12px;cursor:pointer;box-shadow:inset 0 1px 0 rgba(255,255,255,.85)}
+.ct-close:active{transform:scale(.95)}
+.console-body{flex:1;min-height:0;display:grid;gap:6px;z-index:1}
+.zone{display:flex;flex-direction:column;align-items:center;justify-content:space-evenly;min-height:0;gap:8px}
+/* 主按键组：肩键贴顶、主按键组贴底，组内紧密 */
+.ctrl-group{display:flex;flex-direction:column;align-items:center;gap:10px;flex:none}
+/* 屏幕 */
+.screen-bezel{background:#0e1015;border-radius:16px;padding:8px;box-shadow:inset 0 3px 12px rgba(0,0,0,.85),0 2px 3px rgba(255,255,255,.8);position:relative;flex:1;min-height:0;width:100%;display:flex}
+.pad-screen{position:relative;flex:1;min-height:0;background:#000;border-radius:9px;overflow:hidden;display:flex;align-items:center;justify-content:center}
+.pad-screen img{width:100%;height:100%;object-fit:contain;image-rendering:pixelated;display:block}
+.screen-off{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#7d8494;font-size:12px;text-align:center;line-height:1.8;padding:10px}
+.screen-off small{font-size:10px;opacity:.65}
+.screen-off .so-ic{font-size:26px;margin-bottom:4px}
+.touch-hint{position:absolute;left:6px;bottom:6px;background:rgba(37,99,235,.82);color:#fff;font-size:10px;padding:3px 8px;border-radius:8px;pointer-events:none;display:none;z-index:3}
+.zone-screen{gap:6px}
+.screen-tools{position:static;flex:none;display:flex;justify-content:center;flex-wrap:wrap;gap:6px;padding:6px;background:rgba(255,255,255,.55);border:1px solid rgba(0,0,0,.08);border-radius:12px;z-index:5}
+.tool-btn{background:#fff;border:1px solid #dcdfe8;border-radius:8px;padding:6px 10px;font-size:11px;color:#3f4350;font-weight:800;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.tool-btn:active{transform:scale(.94);background:#eef0f6}
+/* 倍速选择浮层 */
+.speed-mask{position:fixed;inset:0;z-index:1200;background:rgba(0,0,0,.5);display:none;align-items:center;justify-content:center;padding:20px}
+.speed-mask.show{display:flex}
+.speed-box{width:100%;max-width:320px;background:#fff;border-radius:18px;padding:18px;box-shadow:0 18px 50px rgba(0,0,0,.4)}
+.speed-box h3{margin:0 0 4px;font-size:17px;color:#2A2B36;font-weight:800}
+.speed-box .sb-sub{margin:0 0 14px;font-size:12px;color:#8A8B98}
+.speed-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.speed-opt{border:1px solid #E2E4EC;border-radius:12px;padding:12px 4px;text-align:center;font-size:15px;font-weight:800;color:#4F46E5;background:#F7F7FB;cursor:pointer;transition:transform .08s,background .08s}
+.speed-opt:active{transform:scale(.95)}
+.speed-opt.cur,.fps-opt.cur{background:#4F46E5;color:#fff;border-color:#4F46E5;box-shadow:0 6px 16px rgba(79,70,229,.4)}
+.fps-opt{border:1px solid #E2E4EC;border-radius:12px;padding:12px 4px;text-align:center;font-size:15px;font-weight:800;color:#4F46E5;background:#F7F7FB;cursor:pointer;transition:transform .08s,background .08s}
+.fps-opt:active{transform:scale(.95)}
+.sharp-grid{grid-template-columns:repeat(4,1fr)}
+.sharp-opt{border:1px solid #E2E4EC;border-radius:12px;padding:12px 4px;text-align:center;font-size:14px;font-weight:800;color:#4F46E5;background:#F7F7FB;cursor:pointer;transition:transform .08s,background .08s}
+.sharp-opt.cur{background:#4F46E5;color:#fff;border-color:#4F46E5;box-shadow:0 6px 16px rgba(79,70,229,.4)}
+.sharp-opt:active{transform:scale(.95)}
+.fps-grid{grid-template-columns:repeat(4,1fr)}
+.slot-list{display:flex;flex-direction:column;gap:9px}
+.slot-row{display:flex;align-items:center;gap:10px;border:1px solid #E2E4EC;border-radius:12px;padding:10px 12px;background:#F7F7FB}
+.slot-row .slot-info{flex:1;min-width:0}
+.slot-row .slot-name{font-size:14px;font-weight:800;color:#2A2B36}
+.slot-row .slot-time{font-size:11px;color:#9A9CA8;margin-top:2px}
+.slot-row .slot-btn{border:none;border-radius:9px;padding:8px 14px;font-size:13px;font-weight:800;color:#fff;background:#4F46E5;cursor:pointer;white-space:nowrap}
+.slot-row .slot-btn:active{transform:scale(.95)}
+.slot-row .slot-btn.dim{background:#C7C9D4}
+.slot-empty{text-align:center;color:#9A9CA8;font-size:12px;padding:6px}
+.speed-cancel{margin-top:14px;width:100%;border:none;border-radius:10px;padding:11px;font-size:14px;font-weight:700;color:#6B6E7D;background:#F0F1F5;cursor:pointer}
+/* 立体按键 */
+.key-shoulder{width:92px;height:38px;border-radius:11px;background:linear-gradient(180deg,#5b5e69,#31343d);box-shadow:0 5px 9px rgba(0,0,0,.35),inset 0 2px 2px rgba(255,255,255,.22),inset 0 -3px 6px rgba(0,0,0,.45);color:#e2e4ec;font-weight:800;font-size:14px;display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:none;transition:transform .04s,filter .04s,box-shadow .04s}
+.key-shoulder.pressed{transform:translateY(3px) scale(.97);filter:brightness(1.35);background:linear-gradient(180deg,#8b7cf0,#5b46c7);box-shadow:0 0 16px rgba(124,58,237,.75),inset 0 2px 4px rgba(255,255,255,.4)}
+.key-round{width:62px;height:62px;border-radius:50%;background:radial-gradient(circle at 34% 28%,#6e717d,#3b3e48 58%,#24262e);box-shadow:0 6px 12px rgba(0,0,0,.42),inset 0 2px 3px rgba(255,255,255,.28),inset 0 -4px 8px rgba(0,0,0,.55);color:#dfe1e9;font-weight:800;font-size:22px;display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:none;transition:transform .04s,filter .04s,box-shadow .04s}
+.key-round.pressed{transform:translateY(3px) scale(.94);background:radial-gradient(circle at 34% 28%,#9d8ff7,#5b46c7);color:#fff;box-shadow:0 0 22px rgba(124,58,237,.9),inset 0 2px 5px rgba(255,255,255,.45)}
+.key-pill{width:26px;height:26px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#60636e,#2f323b);box-shadow:0 3px 6px rgba(0,0,0,.4),inset 0 1px 2px rgba(255,255,255,.25);cursor:pointer;touch-action:none;transition:transform .04s,filter .04s,box-shadow .04s}
+.key-pill.pressed{transform:translateY(2px) scale(.9);filter:brightness(1.5);box-shadow:0 0 12px rgba(124,58,237,.8)}
+.pill-label{font-size:9px;color:#9296a3;font-weight:800;letter-spacing:.5px;margin-top:4px}
+.pill-wrap{display:flex;flex-direction:column;align-items:center}
+/* 十字键 */
+.dpad{position:relative;width:142px;height:142px;flex:none}
+.dpad-shape{position:absolute;inset:0;background:linear-gradient(145deg,#575a66,#2c2f38);clip-path:polygon(35% 0,65% 0,65% 35%,100% 35%,100% 65%,65% 65%,65% 100%,35% 100%,35% 65%,0 65%,0 35%,35% 35%);filter:drop-shadow(0 6px 5px rgba(0,0,0,.4))}
+.dpad-dir{position:absolute;width:47px;height:47px;z-index:2;cursor:pointer;touch-action:none}
+.du{top:0;left:47px}.dd{bottom:0;left:47px}.dl{left:0;top:47px}.dr{right:0;top:47px}
+.dpad-dir::after{content:"";position:absolute;inset:4px;border-radius:8px;background:transparent;transition:background .04s,box-shadow .04s}
+.dpad-dir.pressed::after{background:rgba(139,124,240,.7);box-shadow:0 0 14px rgba(124,58,237,.85)}
+.dpad-hub{position:absolute;left:47px;top:47px;width:48px;height:48px;border-radius:50%;background:rgba(0,0,0,.18);box-shadow:inset 0 2px 5px rgba(0,0,0,.5);pointer-events:none}
+/* 菜单/主页图标 */
+.sys-mini{display:flex;gap:16px}
+.sys-ico{font-size:20px;color:#a0a4b0;cursor:pointer;filter:drop-shadow(0 1px 1px rgba(255,255,255,.8))}
+.sys-ico:active{transform:scale(.9)}
+/* POWER 指示 */
+.power{display:flex;align-items:center;gap:6px;font-size:9px;color:#a0a4b0;letter-spacing:1px;font-weight:800}
+.power i{width:9px;height:9px;border-radius:50%;background:#34d399;box-shadow:0 0 7px rgba(52,211,153,.9),inset 0 1px 2px rgba(255,255,255,.7)}
+/* A/B 组 */
+.ab-wrap{position:relative;width:140px;height:126px;flex:none}
+.key-round.a{position:absolute;right:0;top:0}
+.key-round.b{position:absolute;left:0;bottom:0}
+.key-round.x{position:absolute;left:0;top:0;width:44px;height:44px;font-size:15px;background:radial-gradient(circle at 34% 28%,#4a6a8c,#2b3a4a 58%,#1a222e)}
+.key-round.y{position:absolute;right:0;bottom:0;width:44px;height:44px;font-size:15px;background:radial-gradient(circle at 34% 28%,#8c5a6a,#4a2b3a 58%,#2e1a22)}
+.key-round.psp-face{display:none}
+.key-round.psp-face.show{display:flex}
+/* 横屏：三栏 左控制 / 屏幕(3:2 铺满) / 右控制 */
+@media (orientation:landscape){
+  .console-body{grid-template-columns:minmax(78px,1fr) minmax(0,3.2fr) minmax(78px,1fr);align-items:stretch;gap:6px}
+  .zone-screen{justify-content:flex-start}
+  /* 屏幕框撑满中间列，画面按比例最大化铺满；底部保留工具条高度 */
+  .screen-bezel{flex:1 1 auto;min-height:0;width:100%;padding:6px;box-sizing:border-box}
+  .pad-screen img{image-rendering:pixelated;object-fit:contain}
+  .key-shoulder{width:clamp(64px,9vw,92px);height:clamp(30px,5vh,38px)}
+  .dpad{width:clamp(96px,15vh,142px);height:clamp(96px,15vh,142px)}
+  .du,.dd,.dl,.dr{width:32%;height:32%}
+  .du{left:34%;top:0}.dd{left:34%;bottom:0}.dl{left:0;top:34%}.dr{right:0;top:34%}
+  .dpad-hub{left:34%;top:34%;width:32%;height:32%}
+  .ab-wrap{width:clamp(92px,15vh,140px);height:clamp(86px,14vh,126px)}
+  .key-round{width:clamp(46px,8vh,62px);height:clamp(46px,8vh,62px);font-size:clamp(16px,2.6vh,22px)}
+  .ctrl-group{gap:5px}
+}
+/* 竖屏：屏幕上，手柄下（左右两区并排） */
+@media (orientation:portrait){
+  .console-body{grid-template-columns:1fr 1fr;grid-template-rows:auto 1fr;align-items:center}
+  .zone-screen{grid-column:1 / -1;grid-row:1;align-items:stretch;justify-content:flex-start;gap:6px}
+  .screen-bezel{flex:none;height:32vh;width:100%}
+  .zone{justify-content:center;gap:clamp(36px,6vh,64px);padding:0}
+  .zone-left{grid-column:1;grid-row:2}
+  .zone-right{grid-column:2;grid-row:2}
+  .ctrl-group{gap:8px}
+  .dpad{width:128px;height:128px}
+  .du,.dd,.dl,.dr{width:43px;height:43px}
+  .du{left:43px}.dd{left:43px}.dl{top:43px}.dr{top:43px}
+  .dpad-hub{left:43px;top:43px;width:42px;height:42px}
+}
+.rom-dir-card{background:linear-gradient(135deg,#ECFDF5,#D1FAE5);border:1px solid #A7F3D0;border-radius:16px;padding:15px 16px;margin:14px 16px}
+.rom-dir-card .rd-top{display:flex;align-items:flex-start;gap:10px}
+.rom-dir-card .rd-ic{font-size:30px;flex:none;line-height:1.2}
+.rom-dir-card .rd-title{font-weight:800;font-size:15px;color:#065F46}
+.rom-dir-card .rd-sub{font-size:12px;color:#047857;margin-top:4px;line-height:1.6}
+.rom-dir-card .rd-path{background:rgba(255,255,255,.72);border-radius:8px;padding:7px 10px;margin-top:10px;font-size:12px;color:#065F46;word-break:break-all;font-weight:600}
+.tabbar{position:fixed;bottom:0;left:0;right:0;max-width:640px;margin:0 auto;background:#fff;border-top:1px solid var(--line);display:flex;height:66px;z-index:50;box-shadow:0 -2px 14px rgba(0,0,0,.05);padding-bottom:env(safe-area-inset-bottom)}
+.tab{flex:1;border:none;background:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:var(--muted);cursor:pointer}
+.tab span{font-size:21px;line-height:1}
+.tab.active{color:var(--primary);font-weight:800}
+#toast{position:fixed;bottom:84px;left:50%;transform:translateX(-50%) translateY(20px);background:rgba(31,36,48,.94);color:#fff;padding:11px 18px;border-radius:11px;font-size:14px;max-width:88%;text-align:center;opacity:0;pointer-events:none;transition:.25s;z-index:100;line-height:1.5}
+#toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="hdr">
+    <div class="hdr-top">
+      <div><h1>投影仪助手</h1><p id="deviceName">投影仪</p></div>
+      <div class="hdr-icon">📽️</div>
+    </div>
+    <div class="addr-card">
+      <div class="addr-left">
+        <div class="addr-label">手机访问地址（同一 WiFi）</div>
+        <div class="addr-url" id="addrUrl">正在获取…</div>
+      </div>
+      <button class="btn-copy" id="btnCopy">复制</button>
+      <div class="qr-wrap" id="qrWrap"></div>
+    </div>
+  </header>
+  <main>
+    <section id="tab-home" class="tab-page active">
+      <div class="upload-zone" id="uploadZone">
+        <div class="upload-icon">📤</div>
+        <div class="upload-title">点击选择文件</div>
+        <div class="upload-sub">APK / 游戏(ISO·CSO·PBP·GBA) / 文档 / 图片 / 视频 · 可多选 · 上传后可一键安装</div>
+        <div class="upload-tip">选不到 ISO 时，请在文件选择器里点「全部文件 / 浏览」再进对应目录；大游戏也可直接放投影仪 Download 目录，刷新游戏列表即可</div>
+      </div>
+      <input type="file" id="fileInput" multiple hidden accept=".apk,.iso,.cso,.zso,.pbp,.elf,.prx,.gba,.gb,.gbc,.zip,.7z,.bin,application/octet-stream,application/x-iso9660-image,*/*">
+      <div id="uploadList"></div>
+      <div class="quick-stats" id="quickStats"></div>
+    </section>
+    <section id="tab-remote" class="tab-page">
+      <div class="rm-wrap">
+        <div class="rm-status off" id="rmStatus">
+          <span class="rm-dot"></span>
+          <span id="rmStatusText">检测中…</span>
+          <button data-act="remote-enable" id="rmEnableBtn">开启</button>
+        </div>
+        <!-- 免设置：音量 + 媒体 -->
+        <div class="rm-group">
+          <h3>🔊 音量</h3>
+          <div class="rm-hint">无需设置，直接可用</div>
+          <div class="rm-vol">
+            <div class="rm-vbtn" data-act="remote" data-key="voldown">−</div>
+            <input type="range" id="rmVolRange" min="0" max="15" value="7">
+            <div class="rm-vnum" id="rmVolNum">7 / 15</div>
+            <div class="rm-vbtn" data-act="remote" data-key="volup">＋</div>
+          </div>
+        </div>
+        <div class="rm-group">
+          <h3>🎵 媒体播放</h3>
+          <div class="rm-hint">无需设置，控制投影仪上的播放器</div>
+          <div class="rm-nav">
+            <div class="rm-key" data-act="remote" data-key="prev"><div class="rm-ic">⏮️</div><div class="rm-lb">上一曲</div></div>
+            <div class="rm-key wide" data-act="remote" data-key="playpause"><div class="rm-ic">⏯️</div><div class="rm-lb">播放 / 暂停</div></div>
+            <div class="rm-key" data-act="remote" data-key="next"><div class="rm-ic">⏭️</div><div class="rm-lb">下一曲</div></div>
+          </div>
+        </div>
+        <!-- 需无障碍：系统导航 -->
+        <div class="rm-group">
+          <h3>📺 系统导航</h3>
+          <div class="rm-hint">需开启一次无障碍权限，之后长期有效</div>
+          <div class="rm-nav">
+            <div class="rm-key" data-act="remote" data-key="back"><div class="rm-ic">↩️</div><div class="rm-lb">返回</div></div>
+            <div class="rm-key" data-act="remote" data-key="home"><div class="rm-ic">🏠</div><div class="rm-lb">主页</div></div>
+            <div class="rm-key" data-act="remote" data-key="recents"><div class="rm-ic">▦</div><div class="rm-lb">最近任务</div></div>
+            <div class="rm-key" data-act="remote" data-key="notifications"><div class="rm-ic">🔔</div><div class="rm-lb">通知</div></div>
+            <div class="rm-key" data-act="remote" data-key="quicksettings"><div class="rm-ic">⚙️</div><div class="rm-lb">快捷设置</div></div>
+            <div class="rm-key" data-act="remote" data-key="mute"><div class="rm-ic">🔇</div><div class="rm-lb">静音</div></div>
+            <div class="rm-key" data-act="remote" data-key="power"><div class="rm-ic">⏻</div><div class="rm-lb">电源菜单</div></div>
+            <div class="rm-key" data-act="remote" data-key="lock"><div class="rm-ic">🔒</div><div class="rm-lb">锁屏</div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="tab-files" class="tab-page">
+      <div class="section-head"><h2>文件管理</h2><button data-act="refresh-files">🔄 刷新</button></div>
+      <div id="fileList"><div class="empty">加载中…</div></div>
+    </section>
+    <section id="tab-games" class="tab-page">
+      <div class="section-head"><h2>🎮 游戏中心</h2><button data-act="refresh-games">🔄 刷新</button></div>
+      <div class="status-card">
+        <div class="status-dot" id="padDot"></div>
+        <div class="status-main"><div class="status-title" id="padTitle">手柄检测中…</div><div class="status-sub" id="padSub">蓝牙 / USB 手柄 · 游戏中直接可用</div></div>
+        <div class="status-btns"><button class="op" data-act="refresh-games">🔄 检测</button></div>
+      </div>
+      <div class="pad-entry" data-act="pad-open">
+        <div class="pe-top">
+          <div class="pe-ic">📱</div>
+          <div>
+            <div class="pe-title">手机当手柄</div>
+            <div class="pe-sub">竖屏：上半屏看游戏画面，下半屏操作<br>横屏：只显示手柄 · 多指可同时按</div>
+          </div>
+          <div class="pe-go">›</div>
+        </div>
+      </div>
+      <div class="rom-dir-card">
+        <div class="rd-top">
+          <div class="rd-ic">🗂️</div>
+          <div>
+            <div class="rd-title">自动读取 Download 与已上传的 ROM</div>
+            <div class="rd-sub">自动扫描投影仪 <strong>Download</strong> 目录 + 助手里上传的 ROM，点右上角「刷新」更新列表。支持 GBA / GB / GBC / ZIP / 7Z。</div>
+          </div>
+        </div>
+        <div class="rd-path" id="romDirPath">📁 正在读取目录…</div>
+      </div>
+      <div class="section-head"><h2 style="font-size:15px">我的游戏</h2></div>
+      <div id="gameFilter" class="game-filter cart-filter"></div>
+      <div id="gameList" class="cart-vault"><div class="empty">加载中…</div></div>
+      <div class="help-card">
+        <h3>怎么玩</h3>
+        <ol>
+          <li>把 ROM 放进投影仪 <strong>Download</strong> 目录，点右上角<strong>「刷新」</strong>，再点游戏右侧<strong>「开始玩」</strong>。</li>
+          <li><strong>📱 手机当手柄</strong>：点上方「手机当手柄」。<strong>竖屏</strong>时上半屏实时显示游戏画面、下半屏是手柄；<strong>横屏</strong>时只显示手柄。支持多指同时按——投影仪摸不到时用这个。</li>
+          <li><strong>手柄</strong>：蓝牙配对或 USB 接入的实体手柄，游戏中即插即用。</li>
+          <li>游戏内点左侧 <strong>🎮</strong> 可存档 / 读档 / 重置 / 退出，存档自动保存在 ROM 同目录。</li>
+        </ol>
+      </div>
+    </section>
+    <section id="tab-apps" class="tab-page">
+      <div class="section-head"><h2>应用管理</h2><button data-act="refresh-apps">🔄 刷新</button></div>
+      <div id="appList"><div class="empty">加载中…</div></div>
+    </section>
+    <section id="tab-browse" class="tab-page">
+      <div class="section-head"><h2>文件浏览</h2><button data-act="browse-home">📥 下载目录</button></div>
+      <div class="path-bar" id="browsePath">—</div>
+      <div id="browseList"><div class="empty">加载中…</div></div>
+    </section>
+    <section id="tab-me" class="tab-page">
+      <div class="info-card"><h3>设备信息</h3><div id="infoRows"></div></div>
+      <div class="info-card">
+        <h3>📋 剪贴板互传</h3>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:8px">手机与投影仪之间传文字，输 WiFi 密码 / 网址很方便</div>
+        <textarea id="clipText" class="clip-input" placeholder="在这里输入文字…"></textarea>
+        <div class="clip-btns">
+          <button class="clip-send" data-act="clip-send">📤 发到投影仪</button>
+          <button class="clip-get" data-act="clip-get">📥 读取投影仪</button>
+        </div>
+      </div>
+      <div class="help-card">
+        <h3>使用说明</h3>
+        <ol>
+          <li>手机与投影仪连接<strong>同一个 WiFi</strong>。</li>
+          <li>手机浏览器打开上方地址（或扫码）。</li>
+          <li>在首页点「选择文件」上传 APK 或任意文件。</li>
+          <li>到「文件管理」找到 APK，点<strong>安装</strong>，在投影仪上确认即可。</li>
+          <li>「应用管理」可查看 / 卸载已安装应用。</li>
+        </ol>
+      </div>
+      <div class="help-card">
+        <h3>安装提示</h3>
+        <ol>
+          <li>首次安装 APK：请在投影仪上允许本应用「安装未知应用」权限。</li>
+          <li>服务随 App 启动，保持 App 在后台运行即可持续使用。</li>
+          <li>若地址打不开，检查手机与投影仪是否在同一 WiFi。</li>
+          <li>端口固定为 8899，可在投影仪端 App 首页查看实时地址。</li>
+        </ol>
+      </div>
+    </section>
+  </main>
+  <nav class="tabbar">
+    <button class="tab active" data-tab="home"><span>🏠</span>首页</button>
+    <button class="tab" data-tab="remote"><span>🎛️</span>遥控</button>
+    <button class="tab" data-tab="games"><span>🎮</span>游戏</button>
+    <button class="tab" data-tab="files"><span>📁</span>文件</button>
+    <button class="tab" data-tab="browse"><span>🗂️</span>浏览</button>
+    <button class="tab" data-tab="apps"><span>📦</span>应用</button>
+    <button class="tab" data-tab="me"><span>👤</span>我的</button>
+  </nav>
+</div>
+
+<!-- 手机当手柄：浅色掌机造型，横屏三栏 / 竖屏上屏下手柄 -->
+<div class="pad-overlay" id="padOverlay">
+  <div class="console">
+    <div class="console-top">
+      <span class="ct-title">🎮 手机手柄</span>
+      <span class="ct-stat" id="padConn">● 未连接</span>
+      <button class="ct-close" data-act="pad-close">✕ 退出</button>
+    </div>
+    <div class="console-body">
+      <!-- 左控制区：L 肩键 + [十字键 + 菜单/主页] 主组 -->
+      <div class="zone zone-left">
+        <div class="key-shoulder" data-bit="9">L</div>
+        <div class="ctrl-group dpad-group">
+          <div class="dpad">
+            <div class="dpad-shape"></div>
+            <div class="dpad-hub"></div>
+            <div class="dpad-dir du" data-bit="6"></div>
+            <div class="dpad-dir dd" data-bit="7"></div>
+            <div class="dpad-dir dl" data-bit="5"></div>
+            <div class="dpad-dir dr" data-bit="4"></div>
+          </div>
+          <div class="sys-mini">
+            <span class="sys-ico" data-act="pad-menu">☰</span>
+            <span class="sys-ico" data-act="pad-home">⌂</span>
+          </div>
+        </div>
+      </div>
+      <!-- 中屏幕区：画面 + 画面下方的独立工具条 -->
+      <div class="zone zone-screen">
+        <div class="screen-bezel">
+          <div class="pad-screen" id="padScreen">
+            <img id="gameScreen" alt="游戏画面">
+            <div class="screen-off" id="screenOff">
+              <div class="so-ic">📺</div>
+              <div>游戏画面未启动</div>
+              <small>先在游戏列表点「▶ 开始玩」<br>横竖屏都会在这里实时显示画面</small>
+            </div>
+            <div class="touch-hint" id="touchHint">👆 点/划画面 = NDS 触摸</div>
+          </div>
+        </div>
+        <div class="screen-tools">
+          <div class="tool-btn" data-tool="screen" id="screenToggleBtn">👁 画面</div>
+          <div class="tool-btn" data-tool="fps">🎞 帧率</div>
+          <div class="tool-btn" data-tool="filter" id="filterToolBtn">🖼️ 清晰</div>
+          <div class="tool-btn" data-tool="crt" id="crtToolBtn">📺 CRT</div>
+          <div class="tool-btn" data-tool="rotate" id="rotateToolBtn">🔄 旋转</div>
+          <div class="tool-btn" data-tool="vibrate" id="vibrateToolBtn">📳 震动</div>
+          <div class="tool-btn" data-tool="sharp">✨ 颗粒</div>
+          <div class="tool-btn" data-tool="save">💾 保存</div>
+          <div class="tool-btn" data-tool="speed">»× 加速</div>
+          <div class="tool-btn" data-tool="rewind">↶ 回溯</div>
+          <div class="tool-btn" data-tool="load">📂 读取</div>
+        </div>
+      </div>
+      <!-- 右控制区：R 肩键 + [POWER + A/B + START/SELECT] 主组 -->
+      <div class="zone zone-right">
+        <div class="key-shoulder" data-bit="8">R</div>
+        <div class="ctrl-group ab-group">
+          <div class="power"><i></i><span>POWER</span></div>
+          <div class="ab-wrap">
+            <div class="key-round a" data-bit="0">A</div>
+            <div class="key-round b" data-bit="1">B</div>
+            <div class="key-round x psp-face" data-bit="10">△</div>
+            <div class="key-round y psp-face" data-bit="11">□</div>
+          </div>
+          <div class="sys-mini">
+            <div class="pill-wrap"><div class="key-pill" data-bit="3"></div><span class="pill-label">START</span></div>
+            <div class="pill-wrap"><div class="key-pill" data-bit="2"></div><span class="pill-label">SELECT</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 倍速选择浮层 -->
+<div class="speed-mask" id="speedMask">
+  <div class="speed-box">
+    <h3>⚡ 游戏加速</h3>
+    <p class="sb-sub">选择模拟速度倍率，当前 <b id="speedCur">1x</b></p>
+    <div class="speed-grid" id="speedGrid">
+      <div class="speed-opt" data-speed="1">1x</div>
+      <div class="speed-opt" data-speed="2">2x</div>
+      <div class="speed-opt" data-speed="4">4x</div>
+      <div class="speed-opt" data-speed="8">8x</div>
+      <div class="speed-opt" data-speed="16">16x</div>
+    </div>
+    <button class="speed-cancel" data-act="speed-cancel">取消</button>
+  </div>
+</div>
+
+<!-- 帧率选择浮层 -->
+<div class="speed-mask" id="fpsMask">
+  <div class="speed-box">
+    <h3>🎞 画面帧率</h3>
+    <p class="sb-sub">手机画面每秒帧数，越高越流畅但更耗电，当前 <b id="fpsCur">60fps</b></p>
+    <div class="speed-grid fps-grid" id="fpsGrid">
+      <div class="fps-opt" data-fps="15">15</div>
+      <div class="fps-opt" data-fps="20">20</div>
+      <div class="fps-opt" data-fps="25">25</div>
+      <div class="fps-opt" data-fps="30">30</div>
+      <div class="fps-opt" data-fps="45">45</div>
+      <div class="fps-opt" data-fps="60">60</div>
+      <div class="fps-opt" data-fps="90">90</div>
+      <div class="fps-opt" data-fps="120">120</div>
+    </div>
+    <button class="speed-cancel" data-act="fps-cancel">取消</button>
+  </div>
+</div>
+
+<!-- 清晰度增强选择浮层 -->
+<div class="speed-mask" id="sharpMask">
+  <div class="speed-box">
+    <h3>✨ 清晰度 · 颗粒感</h3>
+    <p class="sb-sub">锐化/对比度增强，越高档边缘越硬、颗粒感越强，当前 <b id="sharpCur">中</b></p>
+    <div class="speed-grid sharp-grid" id="sharpGrid">
+      <div class="sharp-opt" data-sharp="0">关闭</div>
+      <div class="sharp-opt" data-sharp="1">弱</div>
+      <div class="sharp-opt" data-sharp="2">中</div>
+      <div class="sharp-opt" data-sharp="3">强</div>
+    </div>
+    <button class="speed-cancel" data-act="sharp-cancel">取消</button>
+  </div>
+</div>
+
+<!-- 清晰度（基础画质）切换浮层 -->
+<div class="speed-mask" id="filterMask">
+  <div class="speed-box">
+    <h3>🖼️ 清晰度</h3>
+    <p class="sb-sub">清晰像素最锐利、平滑更柔和，当前 <b id="filterCur">清晰像素</b></p>
+    <div class="speed-grid sharp-grid" id="filterGrid">
+      <div class="sharp-opt" data-filter="0">清晰像素</div>
+      <div class="sharp-opt" data-filter="1">怀旧</div>
+      <div class="sharp-opt" data-filter="2">平滑</div>
+    </div>
+    <button class="speed-cancel" data-act="filter-cancel">取消</button>
+  </div>
+</div>
+
+<!-- CRT 扫描线切换浮层 -->
+<div class="speed-mask" id="crtMask">
+  <div class="speed-box">
+    <h3>📺 CRT 扫描线</h3>
+    <p class="sb-sub">模拟老式显像管的横纹质感，当前 <b id="crtCur">关闭</b></p>
+    <div class="speed-grid sharp-grid" id="crtGrid">
+      <div class="sharp-opt" data-crt="0">关闭</div>
+      <div class="sharp-opt" data-crt="1">弱</div>
+      <div class="sharp-opt" data-crt="2">中</div>
+      <div class="sharp-opt" data-crt="3">强</div>
+    </div>
+    <button class="speed-cancel" data-act="crt-cancel">取消</button>
+  </div>
+</div>
+
+<!-- 存档/读档槽位选择浮层 -->
+<div class="speed-mask" id="saveMask">
+  <div class="speed-box">
+    <h3 id="saveTitle">💾 存档</h3>
+    <p class="sb-sub" id="saveSub">选择一个存档位</p>
+    <div class="slot-list" id="slotList"></div>
+    <button class="speed-cancel" data-act="save-cancel">取消</button>
+  </div>
+</div>
+
+<div id="toast"></div>
+<script>
+const S={info:null,files:[],apps:[],games:[],emu:null,pad:null,curPlatform:'gba',gameFilter:'all'};
+const $=id=>document.getElementById(id);
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function toast(msg){const t=$('toast');t.textContent=msg;t.className='show';clearTimeout(t._t);t._t=setTimeout(()=>t.className='',3200);}
+async function api(method,url,body){const opt={method,headers:{}};if(body!==undefined){opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(body);}const resp=await fetch(url,opt);let data;try{data=await resp.json();}catch(e){data={};}if(!resp.ok)throw new Error(data.detail||data.msg||'请求失败');return data;}
+
+/* ===== 游戏画面镜像（横竖屏都在掌机屏幕里实时显示投影仪画面） ===== */
+const ScreenCtl=(()=>{
+  let img=null, off=null, alive=false, mode='stream', screenOn=true;
+  try{ screenOn = localStorage.getItem('proj_screen_on') !== '0'; }catch(e){}
+  // MJPEG 长连接：img 指向 /api/stream，浏览器原生解析 multipart，
+  // 一次连接持续收帧，无逐帧 HTTP 往返，帧率只受编码速度限制。
+  function startStream(){
+    if(!screenOn){ showOff('画面已关闭'); return; }
+    img.onload=()=>{ if(alive&&screenOn) off.style.display='none'; };
+    img.onerror=()=>{ if(alive&&screenOn){ mode='poll'; startPoll(); } }; // 回退：旧拉取模式
+    img.src='/api/stream?t='+Date.now();
+  }
+  function showOff(msg){
+    if(!off) return;
+    off.style.display='flex';
+    const t=off.querySelector('div:nth-child(2)');
+    if(t) t.textContent=msg||'游戏画面未启动';
+  }
+  function toggleScreen(){
+    screenOn=!screenOn;
+    try{ localStorage.setItem('proj_screen_on', screenOn?'1':'0'); }catch(e){}
+    if(screenOn){
+      toast('画面已开启');
+      mode='stream';
+      startStream();
+    }else{
+      // 断开 MJPEG 长连接 / 停止拉取，真正停掉推流省资源
+      if(img){ img.onload=null; img.onerror=null; img.src=''; }
+      showOff('画面已关闭');
+      const btn=$('screenToggleBtn'); if(btn) btn.textContent='🚫 画面';
+      toast('画面已关闭（推流已停止）');
+    }
+  }
+  // 回退模式：链式拉取单帧（兼容不支持 MJPEG 的浏览器）
+  function startPoll(){
+    if(!alive||!img) return;
+    const tick=()=>{
+      if(!alive||mode!=='poll') return;
+      const probe=new Image();
+      probe.onload=()=>{ if(!alive) return; img.src=probe.src; off.style.display='none'; tick(); };
+      probe.onerror=()=>{ if(alive) setTimeout(tick,120); };
+      probe.src='/api/frame.jpg?t='+Date.now();
+    };
+    tick();
+  }
+  function checkRunning(){
+    api('GET','/api/emulator/running').then(r=>{
+      if(!alive) return;
+      if(!r.running){ off.style.display='flex'; }
+    }).catch(()=>{});
+  }
+  function start(){
+    img=$('gameScreen'); off=$('screenOff');
+    stop(); alive=true; mode='stream';
+    const btn=$('screenToggleBtn'); if(btn) btn.textContent=screenOn?'👁 画面':'🚫 画面';
+    checkRunning();
+    startStream();
+  }
+  function stop(){
+    alive=false;
+    if(img){ img.onload=null; img.onerror=null; img.src=''; }
+  }
+  function orientation(){ /* 布局由 CSS 媒体查询处理 */ }
+  return {start,stop,orientation,toggleScreen};
+})();
+window.addEventListener('resize',()=>ScreenCtl.orientation());
+window.addEventListener('orientationchange',()=>setTimeout(()=>ScreenCtl.orientation(),150));
+
+/* ===== 手机当手柄 ===== */
+const PadCtl=(()=>{
+  const pressed=new Set();       // 当前按住的 GBA 位索引
+  let overlay=null, timer=null, lastMask=-1, sending=false, conn=false, pending=false;
+  function mask(){let m=0;pressed.forEach(b=>{m|=(1<<b);});return m;}
+  function setConn(ok){conn=ok;const el=$('padConn');if(el){el.textContent=ok?'● 已连接':'● 未连接';el.style.color=ok?'#34D399':'#9AA1B1';}}
+  // 合并发送：忙碌时不丢弃，标记 pending，完成后立即补发最新状态，避免快速连击被吞
+  async function send(force){
+    const m=mask();
+    if(!force && m===lastMask && !pending) return;
+    if(sending){ pending=true; return; }
+    sending=true;
+    try{
+      do{
+        pending=false;
+        const cur=mask();
+        lastMask=cur;
+        const r=await api('POST','/api/pad?keys='+cur);
+        setConn(!!r.ok);
+      }while(pending);
+    }catch(e){setConn(false);}
+    finally{sending=false;}
+  }
+  function startHeartbeat(){
+    if(timer) return;
+    timer=setInterval(()=>{ if(pressed.size>0) send(true); else stopHeartbeat(); },150);
+  }
+  function stopHeartbeat(){ if(timer){clearInterval(timer);timer=null;} }
+  function press(el){
+    const b=parseInt(el.dataset.bit,10);if(isNaN(b))return;
+    pressed.add(b);el.classList.add('pressed');startHeartbeat();send();
+    // 按键震动反馈：档位存 localStorage，0关/1轻(10ms)/2中(18ms)/3强(28ms)
+    try{
+      const lv=+(localStorage.getItem('ajd_vibrate')||0);
+      if(lv>0 && navigator.vibrate) navigator.vibrate(lv===1?10:(lv===2?18:28));
+    }catch(e){}
+  }
+  function release(el){
+    const b=parseInt(el.dataset.bit,10);if(isNaN(b))return;
+    pressed.delete(b);el.classList.remove('pressed');send();
+    if(pressed.size===0){send(true);stopHeartbeat();}
+  }
+  let touchTimer=null,lastTouch=-1;
+  async function sendTouch(x,y,pressed){
+    try{const r=await api('POST','/api/pad?tx='+x+'&ty='+y+'&tp='+(pressed?1:0));setConn(!!r.ok);}catch(e){setConn(false);}
+  }
+  function bindTouch(){
+    const screen=$('padScreen');
+    if(!screen||screen._touchBound)return; screen._touchBound=true;
+    function coords(ev){
+      const r=screen.getBoundingClientRect();
+      let x=Math.round((ev.clientX-r.left)/r.width*255);
+      let y=Math.round((ev.clientY-r.top)/r.height*255);
+      x=Math.max(0,Math.min(255,x));y=Math.max(0,Math.min(255,y));
+      return [x,y];
+    }
+    screen.addEventListener('pointerdown',ev=>{
+      if(S.curPlatform!=='nds')return;
+      ev.preventDefault();screen.setPointerCapture&&screen.setPointerCapture(ev.pointerId);
+      const [x,y]=coords(ev);lastTouch=x*1000+y;sendTouch(x,y,true);
+      touchHint(true);
+    });
+    screen.addEventListener('pointermove',ev=>{
+      if(S.curPlatform!=='nds')return;
+      if(!(ev.buttons&1)&&ev.pointerType==='mouse')return;
+      const [x,y]=coords(ev);
+      const key=x*1000+y;
+      if(key===lastTouch)return; lastTouch=key;
+      // 节流：最多 ~25ms 一次，避免刷屏
+      if(touchTimer)return; touchTimer=setTimeout(()=>{touchTimer=null;sendTouch(x,y,true);},25);
+    });
+    ['pointerup','pointercancel','pointerleave'].forEach(t=>screen.addEventListener(t,()=>{
+      if(S.curPlatform!=='nds')return; lastTouch=-1;sendTouch(0,0,false);touchHint(false);
+    }));
+  }
+  function touchHint(on){const el=$('touchHint');if(el)el.style.display=(S.curPlatform==='nds')?(on?'block':'none'):'none';}
+  // 按游戏平台适配面键：GBA 隐藏 X/Y；NDS 显示 X/Y；PSP/PS1 显示 △/□
+  function applyPadLayout(plat){
+    S.curPlatform=plat;
+    const x=document.querySelector('.key-round.x.psp-face');
+    const y=document.querySelector('.key-round.y.psp-face');
+    const show=(plat==='nds'||plat==='psp'||plat==='ps1');
+    if(x){x.classList.toggle('show',show);x.textContent=(plat==='nds'?'X':'△');}
+    if(y){y.classList.toggle('show',show);y.textContent=(plat==='nds'?'Y':'□');}
+  }
+  function bindKeys(){
+    // 所有带 data-bit 的立体按键（十字键 / A / B / L / R / START / SELECT）
+    overlay.querySelectorAll('[data-bit]').forEach(el=>{
+      if(el._bound) return; el._bound=true;
+      el.addEventListener('pointerdown',ev=>{ev.preventDefault();el.setPointerCapture&&el.setPointerCapture(ev.pointerId);press(el);});
+      ['pointerup','pointercancel','pointerleave'].forEach(t=>el.addEventListener(t,ev=>{ev.preventDefault();release(el);}));
+    });
+    // 工具条：保存 / 加速 / 回溯 / 读取（快捷操作）
+    overlay.querySelectorAll('[data-tool]').forEach(el=>{
+      if(el._bound) return; el._bound=true;
+      el.addEventListener('click',()=>PadCtl.tool(el.dataset.tool));
+    });
+    bindTouch();
+  }
+  function open(){
+    overlay=$('padOverlay');overlay.classList.add('show');
+    bindKeys();
+    setConn(false);send(true);
+    ScreenCtl.start();
+    // 从投影仪读取当前游戏平台，自动适配面键（X/Y 或 △/□）与触摸提示
+    api('GET','/api/emulator/status').then(r=>{
+      if(r&&r.platform)applyPadLayout(r.platform);
+      const isNds=S.curPlatform==='nds';
+      const hint=$('touchHint');if(hint)hint.style.display=isNds?'block':'none';
+      toast(isNds ? 'NDS 掌机就绪：点/划画面触摸，右侧 X/Y 已显示'
+        : (S.curPlatform==='psp'||S.curPlatform==='ps1'
+          ? '掌机已就绪：右侧 △/□ 已显示'
+          : (window.innerHeight>=window.innerWidth
+            ? '掌机已就绪：中间看画面，两侧按键操作'
+            : '掌机已就绪：上半屏看画面，下半屏操作')));
+    }).catch(()=>{
+      applyPadLayout(S.curPlatform);
+      const hint=$('touchHint');if(hint)hint.style.display=(S.curPlatform==='nds')?'block':'none';
+    });
+    // 同步清晰度 / CRT / 旋转 按钮文字
+    api('GET','/api/emulator/filter').then(r=>{const b=$('filterToolBtn');if(b&&r.filter!=null){const n=['清晰像素','怀旧','平滑'][r.filter]||'清晰像素';b.textContent='🖼️ '+n;}}).catch(()=>{});
+    api('GET','/api/emulator/crt').then(r=>{const b=$('crtToolBtn');if(b&&r.crt!=null){const n=['CRT关','CRT弱','CRT中','CRT强'][r.crt]||'CRT关';b.textContent='📺 '+n;}}).catch(()=>{});
+    api('GET','/api/emulator/rotate').then(r=>{const b=$('rotateToolBtn');if(b&&r.rotation!=null){b.textContent='🔄 '+r.rotation+'°';}}).catch(()=>{});
+    const vb=$('vibrateToolBtn');if(vb){const lv=+(localStorage.getItem('ajd_vibrate')||0);vb.textContent='📳 '+['震动关','轻震','中震','强震'][lv];}
+  }
+  function tool(kind){
+    if(kind==='speed'){ SpeedPicker.open(); return; }
+    if(kind==='fps'){ FpsPicker.open(); return; }
+    if(kind==='filter'){ FilterPicker.open(); return; }
+    if(kind==='crt'){ CrtPicker.open(); return; }
+    if(kind==='rotate'){ cycleRotate(); return; }
+    if(kind==='vibrate'){ cycleVibrate(); return; }
+    if(kind==='sharp'){ SharpPicker.open(); return; }
+    if(kind==='screen'){ ScreenCtl.toggleScreen(); return; }
+    if(kind==='save'){ SavePicker.open(true); return; }
+    if(kind==='load'){ SavePicker.open(false); return; }
+    // 回溯：短按 START 呼出投影仪端 🎮 工具面板
+    pressed.add(3);send(true);
+    setTimeout(()=>{pressed.delete(3);send(true);},120);
+    toast('已呼出投影仪端 🎮 面板：回溯请在那里操作');
+  }
+  function close(){
+    pressed.clear();send(true);stopHeartbeat();
+    if(S.curPlatform==='nds')sendTouch(0,0,false);
+    ScreenCtl.stop();
+    if(overlay)overlay.classList.remove('show');
+    setConn(false);
+  }
+  return {open,close,tool};
+})();
+
+/* ===== 倍速选择浮层 ===== */
+const SpeedPicker=(()=>{
+  let mask=null;
+  async function open(){
+    mask=$('speedMask');
+    // 读取当前倍速高亮
+    let cur=1;
+    try{const r=await api('GET','/api/emulator/speed');cur=r.speed||1;}catch(e){}
+    $('speedCur').textContent=cur+'x';
+    mask.querySelectorAll('.speed-opt').forEach(el=>el.classList.toggle('cur',parseInt(el.dataset.speed,10)===cur));
+    mask.classList.add('show');
+  }
+  function close(){ if(mask) mask.classList.remove('show'); }
+  async function choose(el){
+    const v=parseInt(el.dataset.speed,10);
+    try{
+      const r=await api('POST','/api/emulator/speed?value='+v);
+      toast('加速已设为 '+(r.speed||v)+'x');
+    }catch(e){ toast('设置失败：'+e.message); }
+    close();
+  }
+  function bind(){
+    mask=$('speedMask');
+    mask.querySelectorAll('.speed-opt').forEach(el=>el.addEventListener('click',()=>choose(el)));
+    mask.addEventListener('click',ev=>{ if(ev.target===mask) close(); });
+  }
+  return {open,close,bind};
+})();
+
+/* ===== 帧率选择浮层 ===== */
+const FpsPicker=(()=>{
+  let mask=null;
+  async function open(){
+    mask=$('fpsMask');
+    let cur=60;
+    try{const r=await api('GET','/api/emulator/fps');cur=r.fps||60;}catch(e){}
+    $('fpsCur').textContent=cur+'fps';
+    mask.querySelectorAll('.fps-opt').forEach(el=>el.classList.toggle('cur',parseInt(el.dataset.fps,10)===cur));
+    mask.classList.add('show');
+  }
+  function close(){ if(mask) mask.classList.remove('show'); }
+  async function choose(el){
+    const v=parseInt(el.dataset.fps,10);
+    try{
+      const r=await api('POST','/api/emulator/fps?value='+v);
+      toast('画面帧率已设为 '+(r.fps||v)+'fps');
+    }catch(e){ toast('设置失败：'+e.message); }
+    close();
+  }
+  function bind(){
+    mask=$('fpsMask');
+    mask.querySelectorAll('.fps-opt').forEach(el=>el.addEventListener('click',()=>choose(el)));
+    mask.addEventListener('click',ev=>{ if(ev.target===mask) close(); });
+  }
+  return {open,close,bind};
+})();
+
+/* ===== 清晰度增强选择浮层 ===== */
+const SharpPicker=(()=>{
+  let mask=null;
+  const names=['关闭','弱','中','强'];
+  async function open(){
+    mask=$('sharpMask');
+    let cur=2;
+    try{const r=await api('GET','/api/emulator/sharp');cur=(r.sharp!=null)?r.sharp:2;}catch(e){}
+    $('sharpCur').textContent=names[cur]||'中';
+    mask.querySelectorAll('.sharp-opt').forEach(el=>el.classList.toggle('cur',parseInt(el.dataset.sharp,10)===cur));
+    mask.classList.add('show');
+  }
+  function close(){ if(mask) mask.classList.remove('show'); }
+  async function choose(el){
+    const v=parseInt(el.dataset.sharp,10);
+    try{
+      const r=await api('POST','/api/emulator/sharp?value='+v);
+      toast('清晰度已设为 '+(names[(r.sharp!=null)?r.sharp:v]||v));
+    }catch(e){ toast('设置失败：'+e.message); }
+    close();
+  }
+  function bind(){
+    mask=$('sharpMask');
+    mask.querySelectorAll('.sharp-opt').forEach(el=>el.addEventListener('click',()=>choose(el)));
+    mask.addEventListener('click',ev=>{ if(ev.target===mask) close(); });
+  }
+  return {open,close,bind};
+})();
+
+/* ===== 清晰度（基础画质）切换浮层 ===== */
+const FilterPicker=(()=>{
+  let mask=null;
+  const names=['清晰像素','怀旧','平滑'];
+  async function open(){
+    mask=$('filterMask');
+    let cur=0;
+    try{const r=await api('GET','/api/emulator/filter');cur=(r.filter!=null)?r.filter:0;}catch(e){}
+    $('filterCur').textContent=names[cur]||'清晰像素';
+    mask.querySelectorAll('.sharp-opt').forEach(el=>el.classList.toggle('cur',parseInt(el.dataset.filter,10)===cur));
+    mask.classList.add('show');
+  }
+  function close(){ if(mask) mask.classList.remove('show'); }
+  async function choose(el){
+    const v=parseInt(el.dataset.filter,10);
+    try{
+      const r=await api('POST','/api/emulator/filter?value='+v);
+      toast('清晰度已设为 '+(names[(r.filter!=null)?r.filter:v]||v));
+      const btn=$('filterToolBtn'); if(btn) btn.textContent='🖼️ '+(names[(r.filter!=null)?r.filter:v]||'清晰');
+    }catch(e){ toast('设置失败：'+e.message); }
+    close();
+  }
+  function bind(){
+    mask=$('filterMask');
+    mask.querySelectorAll('.sharp-opt').forEach(el=>el.addEventListener('click',()=>choose(el)));
+    mask.addEventListener('click',ev=>{ if(ev.target===mask) close(); });
+  }
+  return {open,close,bind};
+})();
+
+/* ===== CRT 扫描线切换浮层 ===== */
+const CrtPicker=(()=>{
+  let mask=null;
+  const names=['关闭','弱','中','强'];
+  async function open(){
+    mask=$('crtMask');
+    let cur=0;
+    try{const r=await api('GET','/api/emulator/crt');cur=(r.crt!=null)?r.crt:0;}catch(e){}
+    $('crtCur').textContent=names[cur]||'关闭';
+    mask.querySelectorAll('.sharp-opt').forEach(el=>el.classList.toggle('cur',parseInt(el.dataset.crt,10)===cur));
+    mask.classList.add('show');
+  }
+  function close(){ if(mask) mask.classList.remove('show'); }
+  async function choose(el){
+    const v=parseInt(el.dataset.crt,10);
+    try{
+      const r=await api('POST','/api/emulator/crt?value='+v);
+      const av=(r.crt!=null)?r.crt:v;
+      toast('CRT 扫描线：'+names[av]);
+      const btn=$('crtToolBtn'); if(btn) btn.textContent='📺 '+['CRT关','CRT弱','CRT中','CRT强'][av];
+    }catch(e){ toast('设置失败：'+e.message); }
+    close();
+  }
+  function bind(){
+    mask=$('crtMask');
+    mask.querySelectorAll('.sharp-opt').forEach(el=>el.addEventListener('click',()=>choose(el)));
+    mask.addEventListener('click',ev=>{ if(ev.target===mask) close(); });
+  }
+  return {open,close,bind};
+})();
+
+/* ===== 旋转 / 震动：循环切换 ===== */
+async function cycleRotate(){
+  try{
+    const r=await api('GET','/api/emulator/rotate');
+    const cur=(r.rotation!=null)?r.rotation:0;
+    const next=(cur+90)%360;
+    const s=await api('POST','/api/emulator/rotate?value='+next);
+    const av=(s.rotation!=null)?s.rotation:next;
+    const btn=$('rotateToolBtn');if(btn)btn.textContent='🔄 '+av+'°';
+    toast(av===0?'画面旋转：正常':('画面旋转：'+av+'°'));
+  }catch(e){ toast('旋转失败：'+e.message); }
+}
+function cycleVibrate(){
+  const cur=+(localStorage.getItem('ajd_vibrate')||0);
+  const next=(cur+1)%4;
+  localStorage.setItem('ajd_vibrate',String(next));
+  const btn=$('vibrateToolBtn');if(btn)btn.textContent='📳 '+['震动关','轻震','中震','强震'][next];
+  toast(['震动已关闭','按键轻震','按键中震','按键强震'][next]);
+  if(navigator.vibrate)navigator.vibrate([next*15,20,next*15]);
+}
+
+/* ===== 存档/读档槽位浮层 ===== */
+const SavePicker=(()=>{
+  let mask=null, isSave=true;
+  async function open(save){
+    isSave=save; mask=$('saveMask');
+    $('saveTitle').textContent=save?'💾 存档':'📂 读取';
+    $('saveSub').textContent=save?'保存到哪个存档位？':'从哪个存档位读取？';
+    render(); mask.classList.add('show');
+  }
+  async function render(){
+    const box=$('slotList'); box.innerHTML='<div class="slot-empty">读取中…</div>';
+    let slots=[];
+    try{ const r=await api('GET','/api/emulator/slots'); slots=r.slots||[]; }catch(e){}
+    if(!slots.length){ box.innerHTML='<div class="slot-empty">未检测到运行中的游戏</div>'; return; }
+    box.innerHTML='';
+    slots.forEach(s=>{
+      const row=document.createElement('div'); row.className='slot-row';
+      const time=s.exists?('已存档 · '+s.time):'空存档位';
+      row.innerHTML='<div class="slot-info"><div class="slot-name">存档位 '+s.slot+'</div>'+
+        '<div class="slot-time">'+time+'</div></div>';
+      const btn=document.createElement('div'); btn.className='slot-btn'+(isSave?'':' dim');
+      btn.textContent=isSave?'保存':'读取';
+      btn.addEventListener('click',()=>doAction(s.slot));
+      row.appendChild(btn); box.appendChild(row);
+    });
+  }
+  async function doAction(slot){
+    const url=(isSave?'/api/emulator/save?slot=':'/api/emulator/load?slot=')+slot;
+    try{
+      const r=await api('POST',url);
+      toast(r.msg||(isSave?'已存档':'已读档'));
+      if(r.ok) close(); else if(!isSave) render();
+    }catch(e){ toast('操作失败：'+e.message); }
+  }
+  function close(){ if(mask) mask.classList.remove('show'); }
+  function bind(){ mask=$('saveMask'); mask.addEventListener('click',ev=>{ if(ev.target===mask) close(); }); }
+  return {open,close,bind};
+})();
+
+/* ===== 投影仪系统遥控 ===== */
+const RemoteCtl=(()=>{
+  let enabled=false;
+  async function refresh(){
+    try{ const r=await api('GET','/api/remote/status'); enabled=!!r.enabled; }catch(e){}
+    const st=$('rmStatus'), txt=$('rmStatusText'), btn=$('rmEnableBtn');
+    if(enabled){
+      st.className='rm-status on';
+      txt.textContent='系统导航已就绪（返回/主页/最近任务等可用）';
+      btn.style.display='none';
+    }else{
+      st.className='rm-status off';
+      txt.textContent='音量/媒体键可直接用；系统导航需开启一次无障碍';
+      btn.style.display='';
+    }
+    refreshVolume();
+  }
+  async function refreshVolume(){
+    try{
+      const r=await api('GET','/api/remote/volume');
+      if(r.ok){ const range=$('rmVolRange'); range.max=r.max; range.value=r.cur; $('rmVolNum').textContent=r.cur+' / '+r.max; }
+    }catch(e){}
+  }
+  async function press(key){
+    try{
+      const r=await api('POST','/api/remote/'+key);
+      if(r.ok){ if(key==='volup'||key==='voldown'||key==='mute') refreshVolume(); }
+      else { toast(r.msg||'操作失败'); }
+    }catch(e){ toast('操作失败：'+e.message); }
+  }
+  async function setVolume(v){
+    try{ await api('POST','/api/remote/volume?value='+v); $('rmVolNum').textContent=v+' / '+$('rmVolRange').max; }
+    catch(e){}
+  }
+  async function enable(){
+    toast('正在打开无障碍设置，开启后返回本页即可');
+    try{ await api('POST','/api/remote/enable'); }catch(e){}
+    setTimeout(refresh, 1500);
+  }
+  function bind(){
+    const range=$('rmVolRange');
+    if(range){
+      range.addEventListener('change',()=>setVolume(range.value));
+      range.addEventListener('input',()=>{$('rmVolNum').textContent=range.value+' / '+range.max;});
+    }
+  }
+  return {refresh,press,setVolume,enable,bind};
+})();
+async function init(){
+  SpeedPicker.bind();
+  FpsPicker.bind();
+  SharpPicker.bind();
+  FilterPicker.bind();
+  CrtPicker.bind();
+  SavePicker.bind();
+  RemoteCtl.bind();
+  try{
+    S.info=await api('GET','/api/info');
+    $('deviceName').textContent=S.info.device+'  ·  '+(S.info.version||'v3.3');
+    $('addrUrl').textContent=S.info.url;
+    if(S.info.qrcode)$('qrWrap').innerHTML='<img src="'+S.info.qrcode+'" alt="扫码访问">';
+    const st=S.info.storage;
+    $('infoRows').innerHTML='<div class="info-row"><span>应用版本</span><span style="color:var(--primary);font-weight:700">'+esc(S.info.version||'v3.2')+'</span></div>'+
+      '<div class="info-row"><span>设备名称</span><span>'+esc(S.info.device)+'</span></div>'+
+      '<div class="info-row"><span>系统平台</span><span>'+esc(S.info.platform)+'</span></div>'+
+      '<div class="info-row"><span>局域网 IP</span><span>'+esc(S.info.ip)+'</span></div>'+
+      '<div class="info-row"><span>服务端口</span><span>'+S.info.port+'</span></div>'+
+      '<div class="info-row"><span>可用空间</span><span>'+esc(st.free)+' / '+esc(st.total)+'</span></div>';
+    $('quickStats').innerHTML='<div class="stat"><div class="stat-v">'+esc(st.free)+'</div><div class="stat-l">可用空间</div></div>'+
+      '<div class="stat"><div class="stat-v" id="statFiles">0</div><div class="stat-l">文件数</div></div>'+
+      '<div class="stat"><div class="stat-v" id="statApps">0</div><div class="stat-l">应用数</div></div>';
+    api('GET','/api/apps').then(a=>{S.apps=a;if($('statApps'))$('statApps').textContent=a.length;}).catch(()=>{});
+  }catch(e){toast('获取设备信息失败：'+e.message);}
+  loadFiles();
+}
+async function loadFiles(){try{S.files=await api('GET','/api/files');if($('statFiles'))$('statFiles').textContent=S.files.length;renderFiles();}catch(e){$('fileList').innerHTML='<div class="empty">加载失败：'+esc(e.message)+'</div>';}}
+function renderFiles(){const box=$('fileList');if(!S.files.length){box.innerHTML='<div class="empty">📂 暂无文件，去首页上传吧</div>';return;}box.innerHTML=S.files.map(f=>{const ops=(f.is_apk?'<button class="op install" data-act="install" data-name="'+esc(f.name)+'">安装</button>':'')+'<button class="op" data-act="download" data-name="'+esc(f.name)+'">下载</button><button class="op danger" data-act="delete" data-name="'+esc(f.name)+'">删除</button>';return '<div class="file-card"><div class="file-icon">'+f.icon+'</div><div class="file-main"><div class="file-name" title="'+esc(f.name)+'">'+esc(f.name)+'</div><div class="file-meta">'+esc(f.size)+' · '+esc(f.mtime)+'</div></div><div class="file-ops">'+ops+'</div></div>';}).join('');}
+async function loadApps(){const box=$('appList');box.innerHTML='<div class="empty">加载中…</div>';try{S.apps=await api('GET','/api/apps');if(!S.apps.length){box.innerHTML='<div class="empty">📦 未读取到第三方应用</div>';return;}box.innerHTML=S.apps.map(a=>'<div class="app-card"><div class="app-ic">📱</div><div class="app-pkg"><b>'+esc(a.label||a.package)+'</b><br><span style="color:#9AA1B1;font-size:11px">'+esc(a.package)+'</span></div><button class="op danger" data-act="uninstall" data-name="'+esc(a.package)+'">卸载</button></div>').join('');}catch(e){box.innerHTML='<div class="empty">加载失败：'+esc(e.message)+'</div>';}}
+const PLATS=[
+  {key:'gba',label:'GBA',cn:'GBA 掌机',icon:'🟢',color:'#059669',ext:'.gba/.gb/.gbc'},
+  {key:'psp',label:'PSP',cn:'PSP 掌机',icon:'🟣',color:'#5b4fd6',ext:'.iso/.cso/.pbp'},
+  {key:'ps1',label:'PS1',cn:'PS1 主机',icon:'🔴',color:'#dc2626',ext:'.bin/.cue/.chd'},
+  {key:'nds',label:'NDS',cn:'NDS 掌机',icon:'🔵',color:'#2563eb',ext:'.nds'}
+];
+function platKey(g){return (g.platform||'GBA').toLowerCase();}
+function renderGameFilter(){
+  const counts={gba:0,psp:0,ps1:0,nds:0};
+  S.games.forEach(g=>{const k=platKey(g);if(counts[k]!=null)counts[k]++;});
+  let html='<div class="gf-chip'+(S.gameFilter==='all'?' active':'')+'" data-act="game-filter" data-plat="all">全部<span class="gf-n">'+S.games.length+'</span></div>';
+  PLATS.forEach(p=>{html+='<div class="gf-chip'+(S.gameFilter===p.key?' active':'')+'" data-act="game-filter" data-plat="'+p.key+'">'+p.label+'<span class="gf-n">'+counts[p.key]+'</span></div>';});
+  $('gameFilter').innerHTML=html;
+}
+function renderGameList(){
+  const box=$('gameList');
+  if(!S.games.length){$('gameFilter').innerHTML='';box.innerHTML='<div class="empty">🎮 还没找到游戏<br><span style="font-size:12px">把 GBA(.gba/.gb/.gbc)、PSP(.iso/.cso/.pbp)、PS1(.bin/.cue/.chd)、NDS(.nds) 游戏放进投影仪 Download 目录，再点「刷新」。PSP/PS1/NDS 需 arm64 投影仪。</span></div>';return;}
+  const shown=S.gameFilter==='all'?S.games:S.games.filter(g=>platKey(g)===S.gameFilter);
+  if(!shown.length){box.innerHTML='<div class="empty">这个分类下还没有游戏<br><span style="font-size:12px">把对应 ROM 放进 Download 目录再点「刷新」</span></div>';return;}
+  const groups=(S.gameFilter==='all')?PLATS:PLATS.filter(p=>p.key===S.gameFilter);
+  const platColor={GBA:'#059669',PSP:'#5b4fd6',PS1:'#dc2626',NDS:'#2563eb'};
+  let html='';
+  groups.forEach(p=>{
+    const list=shown.filter(g=>platKey(g)===p.key);
+    if(!list.length)return;
+    html+='<div class="game-group-title"><span class="ggt-bar" style="background:'+p.color+'"></span>'+p.icon+' '+p.cn+'<span class="ggt-n">'+list.length+' 款</span></div>';
+    html+='<div class="cart-grid">'+list.map(g=>{
+      const cover=g.cover?'<img src="/api/cover?name='+encodeURIComponent(g.name)+'" alt="">':'<div class="cl-ph">🕹️</div>';
+      const k=platKey(g);
+      return '<div class="cart-item" data-act="play-native" data-name="'+esc(g.name)+'">'
+        +'<div class="cart-shell '+k+'"><button class="cart-del" data-act="delete-game" data-name="'+esc(g.name)+'" title="删除">×</button>'
+        +'<div class="cart-label">'+cover+'</div><div class="cart-pins"></div></div>'
+        +'<div class="cart-name" title="'+esc(g.name)+'">'+esc(g.title)+'</div>'
+        +'<div class="cart-meta">'+esc(g.platform||'GBA')+' · '+esc(g.size)+'</div></div>';
+    }).join('')+'</div>';
+  });
+  box.innerHTML=html;
+}
+async function loadGames(){
+  loadGamepad();
+  api('GET','/api/emulator/status').then(s=>{if(s.romDir&&$('romDirPath'))$('romDirPath').textContent='📁 '+s.romDir;}).catch(()=>{});
+  const box=$('gameList');box.innerHTML='<div class="empty">加载中…</div>';
+  try{S.games=await api('GET','/api/games');renderGameFilter();renderGameList();}
+  catch(e){box.innerHTML='<div class="empty">加载失败：'+esc(e.message)+'</div>';}
+}
+async function loadGamepad(){
+  try{S.pad=await api('GET','/api/gamepad');const n=S.pad.count||0;
+    $('padDot').className='status-dot '+(n>0?'on':'off');
+    $('padTitle').textContent=n>0?('已连接 '+n+' 个手柄'):'未检测到手柄';
+    $('padSub').textContent=n>0?S.pad.devices.map(d=>d.name).join('、'):'用蓝牙配对或 USB 接入后点「刷新」';
+  }catch(e){$('padTitle').textContent='手柄状态未知';}
+}
+const CHUNK_SIZE=1024*1024; // 1MB 每块
+function uploadChunked(file,target,onProgress,boxId){
+  return new Promise((resolve,reject)=>{
+    const size=file.size; const total=Math.ceil(size/CHUNK_SIZE);
+    let sent=0, idx=0;
+    function sendChunk(){
+      if(idx>=total){resolve();return;}
+      const start=idx*CHUNK_SIZE, end=Math.min(start+CHUNK_SIZE,size);
+      const blob=file.slice(start,end);
+      let attempt=0;
+      function attemptSend(){
+        const xhr=new XMLHttpRequest();
+        xhr.open('POST','/api/upload-chunk?filename='+encodeURIComponent(file.name)+'&target='+target+'&offset='+start+'&first='+(idx===0?1:0));
+        xhr.setRequestHeader('Content-Type','application/octet-stream');
+        xhr.onload=()=>{
+          if(xhr.status===200){
+            let ok=false;try{ok=JSON.parse(xhr.responseText).ok;}catch(e){}
+            if(ok){sent=end;idx++;onProgress(Math.round(sent/size*100));sendChunk();}
+            else{retryOrFail();}
+          }else retryOrFail();
+        };
+        xhr.onerror=retryOrFail;
+        xhr.send(blob);
+        function retryOrFail(){
+          attempt++;
+          if(attempt<=3){setTimeout(attemptSend,400*attempt);}
+          else reject(new Error('第'+(idx+1)+'/'+total+'块上传失败'));
+        }
+      }
+      attemptSend();
+    }
+    sendChunk();
+  });
+}
+function uploadFiles(files){Array.from(files).forEach(async(file)=>{
+  const id='up_'+Date.now()+'_'+Math.random().toString(36).slice(2,6);
+  const box=document.createElement('div');box.className='up-item';box.id=id;
+  box.innerHTML='<div class="up-row"><span class="up-name">'+esc(file.name)+'</span><span class="up-pct" id="'+id+'_pct">0%</span></div><div class="up-bar"><div class="up-fill" id="'+id+'_fill"></div></div>';
+  $('uploadList').prepend(box);
+  try{await uploadChunked(file,'file',p=>{$(id+'_pct').textContent=p+'%';$(id+'_fill').style.width=p+'%';},id);
+    $(id+'_pct').textContent='✅ 完成';$(id+'_fill').style.background='var(--ok)';loadFiles();
+    if(file.name.toLowerCase().endsWith('.apk')){
+      const btn=document.createElement('button');btn.className='up-install';btn.textContent='📲 立即安装';
+      btn.setAttribute('data-act','install');btn.setAttribute('data-name',file.name);
+      box.appendChild(btn);
+      toast(file.name+' 上传成功 → 点「立即安装」装到投影仪');
+    }else{
+      toast(file.name+' 上传成功');
+    }
+  }catch(e){$(id+'_pct').textContent='❌ 失败';toast('上传失败：'+e.message);}
+});}
+function switchTab(tab){document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));document.querySelectorAll('.tab-page').forEach(p=>p.classList.toggle('active',p.id==='tab-'+tab));if(tab==='files')loadFiles();if(tab==='apps')loadApps();if(tab==='browse')loadBrowse('');if(tab==='games')loadGames();if(tab==='remote')RemoteCtl.refresh();window.scrollTo(0,0);}
+async function loadBrowse(path){const box=$('browseList');box.innerHTML='<div class="empty">加载中…</div>';try{const url='/api/browse'+(path?'?path='+encodeURIComponent(path):'');const d=await api('GET',url);$('browsePath').textContent='📍 '+d.path;if(!d.items.length){box.innerHTML='<div class="empty">📂 此目录为空</div>';return;}let html='';if(d.parent)html+='<div class="browse-item" data-act="browse-enter" data-name="'+esc(d.parent)+'"><div class="bi">↩️</div><div class="bm"><div class="bn">返回上级</div><div class="bm2">..</div></div></div>';html+=d.items.map(f=>{const op=f.is_apk?'<button class="op install" data-act="install-path" data-name="'+esc(f.path)+'">安装</button>':'';return '<div class="browse-item" data-act="'+(f.isDir?'browse-enter':'browse-file')+'" data-name="'+esc(f.path)+'"><div class="bi">'+f.icon+'</div><div class="bm"><div class="bn">'+esc(f.name)+'</div><div class="bm2">'+(f.isDir?'文件夹':esc(f.size)+' · '+esc(f.mtime))+'</div></div><div class="bop">'+op+'</div></div>';}).join('');box.innerHTML=html;}catch(e){box.innerHTML='<div class="empty">加载失败：'+esc(e.message)+'</div>';}}
+document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>switchTab(b.dataset.tab)));
+$('uploadZone').addEventListener('click',()=>$('fileInput').click());
+$('fileInput').addEventListener('change',e=>{uploadFiles(e.target.files);e.target.value='';});
+
+document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]');if(!b)return;const act=b.dataset.act,name=b.dataset.name;try{
+  if(act==='pad-open'){PadCtl.open();}
+  else if(act==='pad-close'){PadCtl.close();}
+  else if(act==='speed-cancel'){SpeedPicker.close();}
+  else if(act==='fps-cancel'){FpsPicker.close();}
+  else if(act==='sharp-cancel'){SharpPicker.close();}
+  else if(act==='filter-cancel'){FilterPicker.close();}
+  else if(act==='crt-cancel'){CrtPicker.close();}
+  else if(act==='save-cancel'){SavePicker.close();}
+  else if(act==='remote'){RemoteCtl.press(b.dataset.key);}
+  else if(act==='remote-enable'){RemoteCtl.enable();}
+  else if(act==='pad-menu'||act==='pad-home'){
+    // 掌机上的 ☰ / ⌂：短按 SELECT / START
+    const b=(act==='pad-menu')?2:3;
+    const el=document.querySelector('[data-bit="'+b+'"]');
+    if(el){el.classList.add('pressed');}
+    await api('POST','/api/pad?keys='+(1<<b));
+    setTimeout(async()=>{if(el)el.classList.remove('pressed');try{await api('POST','/api/pad?keys=0');}catch(e){}},130);
+  }
+  else if(act==='clip-send'){
+    const text=$('clipText').value;
+    if(!text){toast('请先输入文字');return;}
+    const r=await api('POST','/api/clipboard?text='+encodeURIComponent(text));
+    toast(r.ok?'✅ 已发送到投影仪剪贴板':'发送失败');
+  }
+  else if(act==='clip-get'){
+    const r=await api('GET','/api/clipboard');
+    if(r.text){$('clipText').value=r.text;toast('✅ 已读取投影仪剪贴板');}
+    else toast('投影仪剪贴板为空');
+  }
+  else if(act==='refresh-files'){loadFiles();}
+  else if(act==='refresh-apps'){loadApps();}
+  else if(act==='refresh-games'){loadGames();}
+  else if(act==='game-filter'){S.gameFilter=b.dataset.plat;renderGameFilter();renderGameList();}
+  else if(act==='play-native'){toast('正在启动 '+name+' …');const g=S.games.find(x=>x.name===name);S.curPlatform=(g&&g.platform||'GBA').toLowerCase();const r=await api('POST','/api/play-native/'+encodeURIComponent(name));if(r.ok){toast('✅ 已启动，请在投影仪上查看');}else{toast('启动失败：'+(r.msg||'未知错误'));}}
+  else if(act==='play'){toast('正在启动 '+name+' …');const r=await api('POST','/api/play/'+encodeURIComponent(name));if(r.ok){toast('✅ 已调起 My Boy，请在投影仪上查看');}else{toast('启动失败：'+(r.msg||'未知错误'));}}
+  else if(act==='delete-game'){if(!confirm('确定删除游戏「'+name+'」？'))return;await api('DELETE','/api/games/'+encodeURIComponent(name));toast('已删除');loadGames();}
+  else if(act==='browse-home'){loadBrowse('');}
+  else if(act==='browse-enter'){loadBrowse(name);}
+  else if(act==='browse-file'){if(name.toLowerCase().endsWith('.apk')){toast('这是 APK，点右侧「安装」即可');}else{toast('文件：'+name);}}
+  else if(act==='install-path'){toast('正在安装 '+name.split('/').pop()+' …');const r=await api('POST','/api/install-path?path='+encodeURIComponent(name));if(r.ok){toast('✅ 已调起安装，请在投影仪上确认');}else{toast('安装失败：'+(r.msg||'未知错误'));}}
+  else if(act==='download'){location.href='/api/download/'+encodeURIComponent(name);}
+  else if(act==='delete'){if(!confirm('确定删除「'+name+'」？'))return;await api('DELETE','/api/files/'+encodeURIComponent(name));toast('已删除');loadFiles();}
+  else if(act==='install'){toast('正在安装 '+name+' …');const r=await api('POST','/api/install/'+encodeURIComponent(name));if(r.ok){toast('✅ 已调起安装，请在投影仪上确认');}else{toast('安装失败：'+(r.msg||'未知错误'));}}
+  else if(act==='uninstall'){if(!confirm('确定卸载 '+name+'？'))return;const r=await api('POST','/api/uninstall/'+encodeURIComponent(name));toast(r.ok?'✅ 已调起卸载':'卸载失败：'+(r.msg||''));if(r.ok)loadApps();}
+}catch(err){toast('操作失败：'+err.message);}});
+$('btnCopy').addEventListener('click',()=>{const url=S.info?S.info.url:'';const done=()=>toast('地址已复制：'+url);if(navigator.clipboard){navigator.clipboard.writeText(url).then(done).catch(()=>fallback());}else fallback();function fallback(){const ta=document.createElement('textarea');ta.value=url;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');}catch(e){}ta.remove();done();}});
+init();
+</script>
+</body>
+</html>
