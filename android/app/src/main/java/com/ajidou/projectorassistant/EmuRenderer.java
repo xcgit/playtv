@@ -1,12 +1,18 @@
 package com.ajidou.projectorassistant;
 
+import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
+import android.view.PixelCopy;
 import android.view.SurfaceHolder;
+import android.view.Window;
 import android.view.SurfaceView;
 
 /** Canvas-based renderer: reads the mGBA framebuffer into an ARGB8888 Bitmap and
@@ -47,6 +53,43 @@ public class EmuRenderer implements SurfaceHolder.Callback {
     // phone screen mirroring: render thread only copies pixels (cheap); encoding
     // happens on a separate daemon thread in FrameCache to keep audio/frames smooth.
     private long lastPublishMs = 0;
+    // v7.15 直出模式手机预览：PixelCopy 异步抓 SurfaceView（仅观看时），不碰 GL/EGL
+    private long lastPreviewMs = 0;
+    private long lastPreviewCheckMs = 0;
+    private boolean previewWant = false;
+    private boolean copyInFlight = false;
+    private Bitmap copyBmp;
+    private int[] prevArgb;
+    private final Handler copyHandler = new Handler(Looper.getMainLooper());
+    private static volatile String sPrevDiag = "";
+    public static String getPreviewDiag() { return sPrevDiag; }
+    private boolean tryWindowCopy = true;
+    // PSP GPU 直出：EGL 直接渲染到 SurfaceView 窗口，零 CPU 回读、零 lockCanvas。
+    // 由 EmulatorActivity 在进入 PSP 且硬件渲染可用时置位。
+    private static volatile boolean sDirectHw = false;
+    public static void setDirectHw(boolean on) { sDirectHw = on; }
+    public static boolean isDirectHw() { return sDirectHw; }
+
+    // 手机端画面推流节流：PSP 软件渲染时放宽到 50ms，把 CPU 让给 PPSSPP 软光栅
+    private static volatile long sPublishIntervalMs = 16;
+    public static void setPublishInterval(long ms) { sPublishIntervalMs = ms < 16 ? 16 : ms; }
+
+    // 自动读档预热：PPSSPP 需先跑过若干帧完成 boot（gpu 就绪）才能安全 unserialize，
+    // 否则在 boot 未完成状态下读档/补跑帧会解引用空指针（sig=11 addr=0x8）。
+    private static volatile String sPendingAutoLoad = null;
+    private static int sFramesSinceInit = 0;
+    private static final int AUTOLOAD_WARMUP_FRAMES = 12;
+    public static void postAutoLoad(String path) { sPendingAutoLoad = path; sFramesSinceInit = 0; }
+    public static void clearAutoLoad() { sPendingAutoLoad = null; }
+
+    // 实际渲染帧率统计：区分「核心卡（软件渲染fps低）」与「手柄按键没送达」
+    private static volatile int sActualFps = 0;
+    private static volatile int sLastPhoneKeys = 0;
+    private int fpsFrameCnt = 0;
+    private long fpsWindowStart = 0;
+    public static int getActualFps() { return sActualFps; }
+    public static int getLastPhoneKeys() { return sLastPhoneKeys; }
+    public static void reportPhoneKeys(int mask) { sLastPhoneKeys = mask; }
 
     public EmuRenderer(SurfaceView view) {
         this.view = view;
@@ -59,7 +102,15 @@ public class EmuRenderer implements SurfaceHolder.Callback {
 
     // ---------- public API (kept identical for EmulatorActivity) ----------
     public void setPaused(boolean p) { paused = p; }
-    public void stop() { running = false; }
+    public void stop() {
+        running = false;
+        previewWant = false;
+        try { MgbaCore.nativeSetPreviewWant(false); } catch (Throwable ignore) {}
+        if (copyBmp != null) {
+            try { copyBmp.recycle(); } catch (Throwable ignore) {}
+            copyBmp = null;
+        }
+    }
     public void startAudio() { audio.start(); }
     public void stopAudio() { audio.stop(); }
 
@@ -97,6 +148,9 @@ public class EmuRenderer implements SurfaceHolder.Callback {
     private static volatile int sGlobalFilter = FILTER_SHARP; // 默认清晰像素
     private static volatile int sGlobalCrt = 0;
     private static volatile int sGlobalRotation = 0;
+    // 单轮最多追帧数：PSP/PS1/NDS 重平台设为 1，避免卡顿时一次连跑多帧形成「越卡越追」雪崩
+    private static volatile int sMaxCatchUp = 4;
+    public static void setMaxCatchUp(int n) { sMaxCatchUp = (n < 1) ? 1 : (n > 4 ? 4 : n); }
     public static void attach(EmuRenderer r) {
         sActive = r;
         if (r != null) { r.setSpeed(sGlobalSpeed); r.setSharp(sGlobalSharp); r.setFilter(sGlobalFilter); r.setCrt(sGlobalCrt); r.setRotation(sGlobalRotation); }
@@ -202,24 +256,35 @@ public class EmuRenderer implements SurfaceHolder.Callback {
     @Override
     public void surfaceCreated(SurfaceHolder h) {
         running = true;
+        sFramesSinceInit = 0;
+        // PSP GPU 直出：把 Surface 交给 native，EGL 绑定窗口后核心直接上屏
+        if (sDirectHw) {
+            try { MgbaCore.nativeAttachSurface(h.getSurface()); }
+            catch (Throwable e) { Log.e(TAG, "attach surface failed", e); }
+        }
         thread = new Thread(renderLoop, "emu-render");
         thread.start();
     }
 
     @Override
     public void surfaceChanged(SurfaceHolder h, int fmt, int width, int height) {
-        // nothing: we compute destination rect each frame
+        // 直出模式下窗口尺寸变化由 EGL 在每帧 eglQuerySurface 动态读取，无需重建
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder h) {
         running = false;
+        sPendingAutoLoad = null;
         boolean retry = true;
         while (retry) {
             try { if (thread != null) thread.join(1000); retry = false; }
             catch (InterruptedException e) { /* retry */ }
         }
         thread = null;
+        if (sDirectHw) {
+            try { MgbaCore.nativeDetachSurface(); }
+            catch (Throwable e) { Log.e(TAG, "detach surface failed", e); }
+        }
     }
 
     // ---------- render thread ----------
@@ -238,16 +303,75 @@ public class EmuRenderer implements SurfaceHolder.Callback {
                     long now = System.nanoTime();
                     // 存档/读档任务在推进帧之前串行执行，保证 core 操作不并发
                     drainSaveQueue();
+                    // 自动读档等核心预热若干帧、boot 完成后再执行，避免 PPSSPP 未就绪时读档崩溃
+                    String autoLoad = sPendingAutoLoad;
+                    if (autoLoad != null && sFramesSinceInit >= AUTOLOAD_WARMUP_FRAMES) {
+                        sPendingAutoLoad = null;
+                        try {
+                            if (MgbaCore.nativeLoadState(autoLoad)) {
+                                MgbaCore.nativeClearAudio();
+                            } else {
+                                // 存档与当前渲染后端不兼容（旧版无头档 / 软件↔硬件直出切换），
+                                // 隔离为 .bad 避免每次进游戏都尝试读档；新自动存档会按当前后端重写。
+                                java.io.File bad = new java.io.File(autoLoad + ".bad");
+                                new java.io.File(autoLoad).renameTo(bad);
+                                Log.w(TAG, "auto load rejected (incompatible state), quarantined");
+                            }
+                        } catch (Throwable e) { Log.e(TAG, "auto load error", e); }
+                        nextFrameNs = System.nanoTime();
+                    }
                     if (paused) {
                         nextFrameNs = now; // don't accumulate a backlog while paused
                     } else {
                         int steps = 0;
-                        while (now >= nextFrameNs && steps < 4) {
+                        while (now >= nextFrameNs && steps < sMaxCatchUp) {
                             for (int i = 0; i < speed; i++) MgbaCore.nativeRunFrame();
+                            sFramesSinceInit++;
+                            fpsFrameCnt++;
+                            if (fpsWindowStart == 0) fpsWindowStart = now;
+                            else if (now - fpsWindowStart >= 1_000_000_000L) {
+                                sActualFps = (int) (fpsFrameCnt * 1_000_000_000L / (now - fpsWindowStart));
+                                fpsFrameCnt = 0;
+                                fpsWindowStart = now;
+                            }
                             nextFrameNs += FRAME_NS;
                             steps++;
                         }
+                        // 重平台不追帧时，让时钟紧贴真实时间，避免积压出「慢动作」
+                        if (sMaxCatchUp == 1 && now > nextFrameNs) nextFrameNs = now;
                         if (now - nextFrameNs > FRAME_NS * 10) nextFrameNs = now; // resync after long stall
+                    }
+
+                    // PSP GPU 直出：native 已把画面 blit 到 SurfaceView 窗口并 eglSwapBuffers，
+                    // 这里绝不能 lockCanvas（会与 EGL 争抢窗口），只推进帧与音频。
+                    // 若 native 直出未建立（EGL 失败降级软件），则回退 Canvas 绘制避免黑屏。
+                    if (sDirectHw && MgbaCore.nativeIsDirectActive()) {
+                        // v7.18 直出模式手机预览：仅浏览器打开“手机手柄”页拉流时才回读，
+                        // 约 6fps 原生 glReadPixels + JPEG（PixelCopy 在投影仪 Android 8.0 上抓不到 SurfaceView）。
+                        long pnow = System.currentTimeMillis();
+                        if (pnow - lastPreviewCheckMs >= 250) {
+                            lastPreviewCheckMs = pnow;
+                            boolean want = FrameCache.isWatched();
+                            if (want != previewWant) {
+                                previewWant = want;
+                                try { MgbaCore.nativeSetPreviewWant(want); } catch (Throwable ignore) {}
+                            }
+                        }
+                        if (previewWant && pnow - lastPreviewMs >= 150) {
+                            int pw = MgbaCore.nativeVideoWidth();
+                            int ph = MgbaCore.nativeVideoHeight();
+                            if (pw > 0 && ph > 0) {
+                                if (argb == null || argb.length < pw * ph) argb = new int[pw * ph];
+                                int got = MgbaCore.nativeReadPreviewArgb(argb);
+                                if (got == pw * ph) {
+                                    vw = pw; vh = ph;
+                                    lastPreviewMs = pnow;
+                                    publishFrame();
+                                }
+                            }
+                        }
+                        sleep(2);
+                        continue;
                     }
 
                     c = holder.lockCanvas();
@@ -286,7 +410,7 @@ public class EmuRenderer implements SurfaceHolder.Callback {
      *  and the phone pull loop set the real ceiling, so don't starve them here. */
     private void publishFrame() {
         long now = System.currentTimeMillis();
-        if (now - lastPublishMs < 16) return;
+        if (now - lastPublishMs < sPublishIntervalMs) return;
         lastPublishMs = now;
         if (argb == null) return;
         if (rotation == 90 || rotation == 270) {

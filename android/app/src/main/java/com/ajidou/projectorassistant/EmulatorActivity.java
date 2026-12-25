@@ -20,6 +20,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -44,7 +45,7 @@ import java.util.Map;
 public class EmulatorActivity extends Activity {
 
     private static final int PANEL_PAD = 0, PANEL_SAVE = 1, PANEL_FILTER = 2, PANEL_SPEED = 3, PANEL_TOOL = 4;
-    private static final int AUTOSAVE_INTERVAL = 30000; // 30s
+    private static final int AUTOSAVE_INTERVAL = 15000; // 15s，更及时地自动保存
 
     // GBA key labels in display order; values are MgbaCore key indices
     private static final String[] GBA_LABELS = {"A", "B", "L", "R", "START", "SELECT", "↑", "↓", "←", "→"};
@@ -53,6 +54,14 @@ public class EmulatorActivity extends Activity {
             MgbaCore.KEY_START, MgbaCore.KEY_SELECT, MgbaCore.KEY_UP, MgbaCore.KEY_DOWN,
             MgbaCore.KEY_LEFT, MgbaCore.KEY_RIGHT
     };
+
+    // 实体手柄按键回显（供浏览器手机手柄页实时显示，核对“实体键 → 模拟器键”映射）
+    private static volatile String sHwLast = "";
+    private static volatile int sHwLastBit = 0;
+    private static volatile long sHwLastAt = 0L;
+    public static String getHwLast() { return sHwLast; }
+    public static int getHwLastBit() { return sHwLastBit; }
+    public static long getHwLastAt() { return sHwLastAt; }
 
     private SurfaceView glView;
     private EmuRenderer renderer;
@@ -67,6 +76,7 @@ public class EmulatorActivity extends Activity {
     private FrameLayout panelHost;
     private View padLayer;
     private boolean showPad = true;  // 投影仪屏幕虚拟键：默认显示（截图配置）
+    private boolean padForceShow = false; // 连手柄时手动强制显示虚拟键（默认不强制）
     private int currentPanel = -1;
     private TextView[] sideBtns;
 
@@ -87,10 +97,13 @@ public class EmulatorActivity extends Activity {
     private static final String PAD_OFFSET = "padOffset";
 
     private Runnable autoSaveTask;
+    private InputManager.InputDeviceListener deviceListener;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 模拟器运行期间保持屏幕常亮，防止投影仪因息屏/超时自动关机
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         romPath = getIntent().getStringExtra("rom");
         if (romPath == null || !new File(romPath).isFile()) {
             Toast.makeText(this, "游戏文件不存在", Toast.LENGTH_SHORT).show();
@@ -113,10 +126,35 @@ public class EmulatorActivity extends Activity {
             String libDir = getApplicationInfo().nativeLibraryDir;
             MgbaCore.nativeSetDirs(pspRoot.getAbsolutePath(),
                     new File(pspRoot, "save").getAbsolutePath(), libDir);
+            // 重平台禁止单轮追帧雪崩；PSP 默认走「流畅」档（自动跳帧），
+            // 让投影仪弱 CPU 下游戏保持实时速度与操作响应。
+            EmuRenderer.setMaxCatchUp(1);
+            // PSP 软光栅本身极耗 CPU，把手机预览画面推流降到 20fps，
+            // 减少渲染线程 int[] 拷贝与 PNG 编码对主循环的抢占。
+            EmuRenderer.setPublishInterval(50);
+            FrameCache.setTargetFps(20);
+            if ("psp".equals(platformOf(romPath))) {
+                MgbaCore.nativeSetPerfMode(prefs.getInt("pspPerf", 0));
+                // 默认启用 Mali/Adreno 等 GPU 的 GLES 硬件渲染；EGL 不可用时自动降级软件。
+                boolean hwOn = prefs.getBoolean("pspHw", true);
+                MgbaCore.nativeSetHwRender(hwOn ? 1 : 0);
+                // GPU 直出：EGL 绑定 SurfaceView 窗口直接上屏，零 CPU 回读（彻底解决回读崩溃与卡顿）
+                EmuRenderer.setDirectHw(hwOn);
+                if (hwOn) FrameCache.setTargetFps(6); // 直出模式：仅手机手柄页打开时按 ~8fps 推预览
+            }
+        } else {
+            EmuRenderer.setMaxCatchUp(4);
+            EmuRenderer.setPublishInterval(16);
+            FrameCache.setTargetFps(60);
         }
 
         if (!MgbaCore.nativeInit(romPath, savePath)) {
-            Toast.makeText(this, "无法加载游戏（格式不支持或文件损坏）", Toast.LENGTH_LONG).show();
+            String reason = "无法加载游戏（格式不支持或文件损坏）";
+            try {
+                String detail = MgbaCore.nativeLastError();
+                if (detail != null && !detail.trim().isEmpty()) reason = detail;
+            } catch (Throwable ignored) {}
+            Toast.makeText(this, reason, Toast.LENGTH_LONG).show();
             finish();
             return;
         }
@@ -127,16 +165,27 @@ public class EmulatorActivity extends Activity {
         loadSettings();
         buildUi();
 
-        // resume prompt for auto save
-        if (prefs.getBoolean("autosave", true) && new File(autoStatePath()).exists()) {
-            new AlertDialog.Builder(this)
-                    .setTitle("发现自动存档")
-                    .setMessage("检测到上次自动保存的进度，是否继续？")
-                    .setPositiveButton("继续游戏", (d, w) -> EmuRenderer.submitSaveLoad(autoStatePath(), false, 3000L))
-                    .setNegativeButton("从头开始", null)
-                    .show();
+        // 自动读档：PSP 用游戏内记忆棒存档（libretro 即时读档在硬件直出下必崩），跳过
+        if (!"psp".equals(curPlatform) && prefs.getBoolean("autosave", true)
+                && new File(autoStatePath()).exists()) {
+            final String autoPath = autoStatePath();
+            // 渲染线程在 surfaceCreated 后才启动，等核心预热若干帧（boot 完成）后再读档
+            EmuRenderer.postAutoLoad(autoPath);
+            Toast.makeText(this, "已自动读取上次进度", Toast.LENGTH_SHORT).show();
         }
         scheduleAutoSave();
+        registerDeviceListener();
+    }
+
+    /** 监听手柄热插拔：插上物理手柄自动隐藏虚拟键，拔掉后恢复 */
+    private void registerDeviceListener() {
+        if (inputManager == null) return;
+        deviceListener = new InputManager.InputDeviceListener() {
+            @Override public void onInputDeviceAdded(int deviceId) { applyPadVisibility(); }
+            @Override public void onInputDeviceRemoved(int deviceId) { applyPadVisibility(); }
+            @Override public void onInputDeviceChanged(int deviceId) { applyPadVisibility(); }
+        };
+        inputManager.registerInputDeviceListener(deviceListener, handler);
     }
 
     private boolean isLibretroRom(String path) {
@@ -456,25 +505,59 @@ public class EmulatorActivity extends Activity {
         float sc = readPadScale();
         boolean nds = "nds".equals(curPlatform);
         boolean pspish = "psp".equals(curPlatform) || "ps1".equals(curPlatform);
-        // PSP/PS1/NDS 有 X/Y(△/□) 两键：上方加一行，形成 2x2 面键。
-        // GBA 只有 A/B，保持原样。
-        if (nds || pspish) {
-            String xl = nds ? "X" : "△";
-            String yl = nds ? "Y" : "□";
+        if (pspish) {
+            // PSP/PS1 标准菱形四键：上△(X) 右○(A) 下×(B) 左□(Y)，四键等大 + PSP 经典配色
+            // 与 libretro 映射一致：A=○(Circle) B=×(Cross) X=△(Triangle) Y=□(Square)
+            int sz = (int) (dp(56) * sc);
+            FrameLayout diamond = new FrameLayout(this);
+            diamond.setClickable(false);
+            diamond.addView(faceBtn("△", MgbaCore.KEY_X, 0xFF7EE787), framePos(sz, sz, 0));
+            diamond.addView(faceBtn("○", MgbaCore.KEY_A, 0xFFFF8A8A), framePos(sz, sz * 2, sz));
+            diamond.addView(faceBtn("×", MgbaCore.KEY_B, 0xFF79C0FF), framePos(sz, sz, sz * 2));
+            diamond.addView(faceBtn("□", MgbaCore.KEY_Y, 0xFFF9A8D4), framePos(sz, 0, sz));
+            ab.addView(diamond, new LinearLayout.LayoutParams(sz * 3, sz * 3));
+        } else if (nds) {
+            // NDS 四键等大 2x2：X/Y 在上，B/A 在下
+            int sz = (int) (dp(56) * sc);
             LinearLayout r0 = new LinearLayout(this);
             r0.setGravity(Gravity.CENTER_HORIZONTAL);
-            r0.addView(keyBtn(xl, MgbaCore.KEY_X, 48), new LinearLayout.LayoutParams((int)(dp(48)*sc), (int)(dp(48)*sc)));
-            r0.addView(keyBtn(yl, MgbaCore.KEY_Y, 48), new LinearLayout.LayoutParams((int)(dp(48)*sc), (int)(dp(48)*sc)));
-            ab.addView(r0);
+            r0.addView(keyBtn("X", MgbaCore.KEY_X, 56), new LinearLayout.LayoutParams(sz, sz));
+            r0.addView(keyBtn("Y", MgbaCore.KEY_Y, 56), new LinearLayout.LayoutParams(sz, sz));
+            LinearLayout r1 = new LinearLayout(this);
+            r1.addView(keyBtn("B", MgbaCore.KEY_B, 56), new LinearLayout.LayoutParams(sz, sz));
+            r1.addView(keyBtn("A", MgbaCore.KEY_A, 56), new LinearLayout.LayoutParams(sz, sz));
+            ab.addView(r0); ab.addView(r1);
+        } else {
+            // GBA 只有 A/B，保持原样
+            LinearLayout r1 = new LinearLayout(this);
+            r1.addView(keyBtn("B", MgbaCore.KEY_B, 62), new LinearLayout.LayoutParams((int)(dp(62)*sc), (int)(dp(62)*sc)));
+            r1.addView(keyBtn("A", MgbaCore.KEY_A, 62), new LinearLayout.LayoutParams((int)(dp(62)*sc), (int)(dp(62)*sc)));
+            ab.addView(r1);
         }
-        LinearLayout r1 = new LinearLayout(this);
-        r1.addView(keyBtn("B", MgbaCore.KEY_B, 62), new LinearLayout.LayoutParams((int)(dp(62)*sc), (int)(dp(62)*sc)));
-        r1.addView(keyBtn("A", MgbaCore.KEY_A, 62), new LinearLayout.LayoutParams((int)(dp(62)*sc), (int)(dp(62)*sc)));
         LinearLayout r2 = new LinearLayout(this);
         r2.addView(keyBtn("SEL", MgbaCore.KEY_SELECT, 48), new LinearLayout.LayoutParams((int)(dp(48)*sc), (int)(dp(48)*sc)));
         r2.addView(keyBtn("START", MgbaCore.KEY_START, 56), new LinearLayout.LayoutParams((int)(dp(56)*sc), (int)(dp(56)*sc)));
-        ab.addView(r1); ab.addView(r2);
+        ab.addView(r2);
         return ab;
+    }
+
+    private FrameLayout.LayoutParams framePos(int size, int left, int top) {
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(size, size, Gravity.TOP | Gravity.LEFT);
+        lp.leftMargin = left;
+        lp.topMargin = top;
+        return lp;
+    }
+
+    private TextView faceBtn(String label, int keyIndex, int textColor) {
+        TextView b = keyBtn(label, keyIndex, 56);
+        b.setTextColor(textColor);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22 * readPadScale());
+        GradientDrawable gd = new GradientDrawable();
+        gd.setShape(GradientDrawable.OVAL);
+        gd.setColor(0x77000000);
+        gd.setStroke(Math.max(1, (int) dp(1)), 0x99000000);
+        b.setBackground(gd);
+        return b;
     }
 
     private View makeShoulders() {
@@ -486,7 +569,7 @@ public class EmulatorActivity extends Activity {
         return sh;
     }
 
-    private View keyBtn(String label, int keyIndex, int sizeDp) {
+    private TextView keyBtn(String label, int keyIndex, int sizeDp) {
         TextView b = new TextView(this);
         float scale = readPadScale();
         int size = (int) (dp(sizeDp) * scale);
@@ -558,10 +641,12 @@ public class EmulatorActivity extends Activity {
         return lp;
     }
 
-    /** 投影仪虚拟键显示：默认关闭；仅在用户主动开启且当前无设置面板时显示 */
+    /** 投影仪虚拟键显示：连上物理手柄时自动隐藏；否则按开关与面板状态显示 */
     private void applyPadVisibility() {
         if (padLayer == null) return;
-        padLayer.setVisibility((showPad && currentPanel == -1) ? View.VISIBLE : View.GONE);
+        boolean gamepad = !detectGamepads().isEmpty();
+        boolean visible = showPad && (!gamepad || padForceShow);
+        padLayer.setVisibility((visible && currentPanel == -1) ? View.VISIBLE : View.GONE);
     }
 
     private void showPanel(int type) {
@@ -692,7 +777,8 @@ public class EmulatorActivity extends Activity {
         stRow.addView(conn);
         body.addView(stRow, wrapMatch());
 
-        // 投影仪屏幕虚拟键开关：默认关闭，改用手机手柄；需要时可在画面上显示
+        // 投影仪屏幕虚拟键开关：连上物理手柄时自动隐藏，无需手动操作
+        final boolean gamepadConnected = !devs.isEmpty();
         LinearLayout padToggleRow = new LinearLayout(this);
         padToggleRow.setOrientation(LinearLayout.HORIZONTAL);
         padToggleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -705,16 +791,24 @@ public class EmulatorActivity extends Activity {
         padToggleLabel.setLayoutParams(new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView padToggle = new TextView(this);
-        padToggle.setText(showPad ? "已显示" : "已隐藏");
+        Runnable refreshToggle = () -> {
+            boolean visible = showPad && (!gamepadConnected || padForceShow);
+            padToggle.setText(visible ? "已显示" : (gamepadConnected ? "手柄已连·自动隐藏" : "已隐藏"));
+            padToggle.setBackground(roundBg(visible ? 0xFF2E7D4F : 0xFF8A8B98, 10));
+        };
+        refreshToggle.run();
         padToggle.setTextColor(Color.WHITE);
         padToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        padToggle.setBackground(roundBg(showPad ? 0xFF2E7D4F : 0xFF8A8B98, 10));
         padToggle.setPadding(dp(12), dp(6), dp(12), dp(6));
         padToggle.setOnClickListener(v -> {
-            showPad = !showPad;
-            prefs.edit().putBoolean("showPad", showPad).apply();
-            padToggle.setText(showPad ? "已显示" : "已隐藏");
-            padToggle.setBackground(roundBg(showPad ? 0xFF2E7D4F : 0xFF8A8B98, 10));
+            if (gamepadConnected) {
+                // 手柄已连时，点击可在「强制显示」与「自动隐藏」间切换
+                padForceShow = !padForceShow;
+            } else {
+                showPad = !showPad;
+                prefs.edit().putBoolean("showPad", showPad).apply();
+            }
+            refreshToggle.run();
             applyPadVisibility();
         });
         padToggleRow.addView(padToggleLabel);
@@ -1037,34 +1131,45 @@ public class EmulatorActivity extends Activity {
 
     private String detectGamepads() {
         List<String> names = new ArrayList<>();
-        InputDevice[] devs = null;
-        // getInputDevices() is present on-device but absent from some compile SDK stubs;
-        // use reflection so it works at runtime without a compile-time dependency.
+        if (inputManager == null) return "";
+        // 与 /api/gamepad 保持一致：用标准 getInputDeviceIds()，避免反射漏检
         try {
-            java.lang.reflect.Method m = InputManager.class.getMethod("getInputDevices");
-            devs = (InputDevice[]) m.invoke(inputManager);
-        } catch (Exception ignored) { }
-        if (devs == null) {
-            try {
-                java.lang.reflect.Method m = InputDevice.class.getMethod("getDevices");
-                devs = (InputDevice[]) m.invoke(null);
-            } catch (Exception ignored) { }
-        }
-        if (devs == null) return "";
-        for (InputDevice d : devs) {
-            if (d == null) continue;
-            int s = d.getSources();
-            boolean pad = (s & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD;
-            boolean joy = (s & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
-            if (pad || joy) {
-                String n = d.getName();
-                if (n != null && !n.isEmpty()) names.add(n);
+            for (int id : inputManager.getInputDeviceIds()) {
+                InputDevice d = inputManager.getInputDevice(id);
+                if (d == null) continue;
+                int s = d.getSources();
+                boolean pad = (s & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD;
+                boolean joy = (s & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+                if (pad || joy) {
+                    String n = d.getName();
+                    if (n != null && !n.isEmpty()) names.add(n);
+                }
             }
-        }
+        } catch (Exception ignored) {}
         return names.isEmpty() ? "" : android.text.TextUtils.join("、", names);
     }
 
     private void buildSavePanel(LinearLayout body) {
+        // PSP：硬件直出下 libretro 即时存档读档会触发核心内部空指针崩溃，
+        // 改用游戏原生记忆棒存档（PPSSPP 自动写到 ppsspp/save/PSP/SAVEDATA）。
+        if ("psp".equals(curPlatform)) {
+            TextView tip = new TextView(this);
+            tip.setText("PSP 使用游戏内「记忆棒存档」：在游戏里的存档点保存即可，"
+                    + "进度会自动写入本机的记忆棒目录，下次进入同一游戏自动续上。\n\n"
+                    + "即时存档（随时存/读）在 PSP 硬件直出模式下会导致核心崩溃，已停用。");
+            tip.setTextColor(Color.parseColor("#C9D0E0"));
+            tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            tip.setPadding(dp(12), dp(14), dp(12), dp(14));
+            body.addView(tip, wrapMatch());
+            TextView path = new TextView(this);
+            File ms = new File(new File(getExternalFilesDir(null), "ppsspp"), "save/PSP/SAVEDATA");
+            path.setText("存档目录：" + ms.getAbsolutePath());
+            path.setTextColor(Color.parseColor("#818CF8"));
+            path.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            path.setPadding(dp(12), dp(4), dp(12), dp(10));
+            body.addView(path, wrapMatch());
+            return;
+        }
         // autosave switch row
         LinearLayout sw = new LinearLayout(this);
         sw.setOrientation(LinearLayout.HORIZONTAL);
@@ -1235,6 +1340,35 @@ public class EmulatorActivity extends Activity {
                 refreshPanel();
             });
             body.addView(row);
+        }
+
+        // PSP 性能档（仅 PSP 生效）：流畅=自动跳帧，均衡=轻度跳帧，画质=不跳帧
+        if ("psp".equals(curPlatform)) {
+            addChipRow(body, "PSP 性能档（流畅度/画质）", new String[]{"流畅", "均衡", "画质"},
+                    prefs.getInt("pspPerf", 0), v -> {
+                        prefs.edit().putInt("pspPerf", v).apply();
+                        MgbaCore.nativeSetPerfMode(v);
+                        Toast.makeText(this, v == 0 ? "流畅档：自动跳帧，游戏实时不拖慢"
+                                : v == 1 ? "均衡档：轻度跳帧" : "画质档：不跳帧（低端投影仪可能卡顿）",
+                                Toast.LENGTH_SHORT).show();
+                        refreshPanel();
+                    });
+
+            // PSP 渲染后端：硬件 GLES(GPU) 优先，若花屏/黑屏可切「软件兼容」重试
+            addChipRow(body, "PSP 渲染后端", new String[]{"硬件 GLES", "软件兼容"},
+                    prefs.getBoolean("pspHw", true) ? 0 : 1, v -> {
+                        prefs.edit().putBoolean("pspHw", v == 0).apply();
+                        // 选「硬件 GLES」传 2：清零崩溃探针计数 + 清崩溃日志，给一次重试机会
+                        MgbaCore.nativeSetHwRender(v == 0 ? 2 : 0);
+                        if (v == 0) {
+                            File probe = new File(new File(getExternalFilesDir(null), "ppsspp"), ".hw_probe");
+                            if (probe.exists()) probe.delete();
+                        }
+                        Toast.makeText(this, v == 0 ? "硬件 GLES：重置并重试 GPU 渲染（下次进入游戏生效）"
+                                : "软件兼容：CPU 软件渲染（下次进入游戏生效）",
+                                Toast.LENGTH_SHORT).show();
+                        refreshPanel();
+                    });
         }
 
         // CRT 扫描线档位
@@ -1599,6 +1733,8 @@ public class EmulatorActivity extends Activity {
 
     private void scheduleAutoSave() {
         if (autoSaveTask != null) handler.removeCallbacks(autoSaveTask);
+        // PSP 用游戏内记忆棒存档，不写 libretro 即时存档（读档会崩）
+        if ("psp".equals(curPlatform)) return;
         if (!prefs.getBoolean("autosave", true)) return;
         autoSaveTask = new Runnable() {
             @Override
@@ -1651,6 +1787,15 @@ public class EmulatorActivity extends Activity {
             return true;
         }
         int idx = keyMap.get(kc, -1);
+        int src = event.getSource();
+        boolean fromPad = ((src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD)
+                || ((src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK);
+        if (fromPad && down) {
+            String mapped = (idx >= 0 && idx < GBA_LABELS.length) ? GBA_LABELS[idx] : "未映射";
+            sHwLast = keyName(kc) + " → " + mapped;
+            sHwLastBit = (idx >= 0 && idx < GBA_IDX.length) ? MgbaCore.key(GBA_IDX[idx]) : 0;
+            sHwLastAt = System.currentTimeMillis();
+        }
         if (idx < 0) return super.dispatchKeyEvent(event);
         int bit = MgbaCore.key(GBA_IDX[idx]);
         if (down) keys |= bit; else keys &= ~bit;
@@ -1664,10 +1809,10 @@ public class EmulatorActivity extends Activity {
         // 投影仪是专用游戏屏：手机当手柄时本 App 必然失去焦点，
         // 这里绝不能暂停核心，否则游戏时间冻结、虚拟按键全部失效。
         // 只在真正暂停菜单时由 setPaused 控制。
-        if (prefs.getBoolean("autosave", true)) {
-            // 走渲染线程队列，避免非渲染线程直接调用 retro_serialize（PSP 下会与 C.run() 并发）。
-            // 周期自动存档已覆盖落盘，这里用异步投递即可。
-            EmuRenderer.postSaveLoad(autoStatePath(), true);
+        if (!"psp".equals(curPlatform) && prefs.getBoolean("autosave", true)) {
+            // 退出/切后台时同步落盘（走渲染线程队列，避免与 C.run() 并发），
+            // 等待渲染线程完成，确保 onDestroy 停止线程前进度一定写入。
+            EmuRenderer.submitSaveLoad(autoStatePath(), true, 2000L);
         }
     }
 
@@ -1682,7 +1827,12 @@ public class EmulatorActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         if (autoSaveTask != null) handler.removeCallbacks(autoSaveTask);
+        if (deviceListener != null && inputManager != null) {
+            inputManager.unregisterInputDeviceListener(deviceListener);
+            deviceListener = null;
+        }
         if (renderer != null) { EmuRenderer.detach(renderer); renderer.stop(); renderer.stopAudio(); }
         MgbaCore.nativeDeinit();
+        sHwLast = ""; sHwLastBit = 0; sHwLastAt = 0L;
     }
 }

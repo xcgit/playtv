@@ -66,6 +66,11 @@ public final class FrameCache {
         return encodedVersion;
     }
 
+    /** True while a phone/browser is actively watching the preview. */
+    public static boolean isWatched() {
+        return lastRequestMs > 0 && (System.currentTimeMillis() - lastRequestMs) < 3000L;
+    }
+
     /** True while frames are being produced recently (within 1.5s). */
     public static boolean isRunning() {
         return lastFrameMs > 0 && (System.currentTimeMillis() - lastFrameMs) < 1500L;
@@ -123,15 +128,10 @@ public final class FrameCache {
                 encodeBmp.setPixels(copy, 0, w, 0, 0, w, h);
                 if (encodeBos == null) encodeBos = new ByteArrayOutputStream(w * h / 4);
                 else encodeBos.reset();
-                // WebP: 比 PNG 体积更小、编码更快，WiFi 推流更流畅。
-                // API 30+ 用无损 WebP 保证像素锐利；低版本退化为有损 WebP 质量 100。
-                Bitmap.CompressFormat fmt;
-                if (android.os.Build.VERSION.SDK_INT >= 30) {
-                    fmt = Bitmap.CompressFormat.WEBP_LOSSLESS;
-                } else {
-                    fmt = Bitmap.CompressFormat.WEBP;
-                }
-                if (!encodeBmp.compress(fmt, 100, encodeBos)) return null;
+                // 手机预览用 JPEG（质量 80）：投影仪 32 位 CPU 上比 WebP 编码快得多
+                // （实测 WebP 无损数百 ms、有损也偏重），JPEG 仅十几 ms，手机手柄页流畅。
+                // 仅观看时编码，不观看零开销。
+                if (!encodeBmp.compress(Bitmap.CompressFormat.JPEG, 65, encodeBos)) return null;
                 return encodeBos.toByteArray();
             } catch (Throwable t) {
                 return null;

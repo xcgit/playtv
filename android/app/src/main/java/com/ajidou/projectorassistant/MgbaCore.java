@@ -21,7 +21,13 @@ public final class MgbaCore {
     public static native int nativeVideoHeight();
     /** 把帧缓冲转成 ARGB_8888 int[]，返回写入像素数（绕开 GLES 的 Canvas 渲染路径） */
     public static native int nativeReadFrameArgb(int[] out);
+    /** 直出模式手机预览：取一帧回读画面转 ARGB（仅在看流时有效），无新帧返回 0 */
+    public static native int nativeReadPreviewArgb(int[] out);
+    /** 通知 native 是否有手机在观看预览（false 时停止回读，零开销） */
+    public static native void nativeSetPreviewWant(boolean on);
     public static native void nativeSetKeys(int mask);
+    /** 读取当前实体手柄按键位掩码（供浏览器手柄页实时回显核对映射） */
+    public static native int nativeGetHwKeys();
     // 手机手柄按键（与物理按键独立，两路 OR 合并；1.2s 无心跳自动松开）
     public static native void nativeSetPhoneKeys(int mask);
     public static native void nativeClearPhoneKeys();
@@ -35,6 +41,21 @@ public final class MgbaCore {
     public static native boolean nativeLoadState(String path);
     /** 诊断：返回当前核心渲染状态（平台/尺寸/像素格式/帧数/首像素） */
     public static native String nativeDiag();
+    /** 诊断：返回最近一次加载失败的具体原因 */
+    public static native String nativeLastError();
+    /** PSP 性能档：0 流畅(自动跳帧) / 1 均衡 / 2 画质(不跳帧)，须在 nativeInit 之前调用 */
+    public static native void nativeSetPerfMode(int mode);
+    public static native int nativeGetPerfMode();
+    public static native void nativeSetHwRender(int on);
+    public static native int nativeGetHwRender();
+    public static native String nativeHwRenderer();
+    /** GPU 直出：把 SurfaceView 的 Surface 交给 PSP EGL 桥接，零 CPU 回读 */
+    public static native void nativeAttachSurface(Object surface);
+    public static native void nativeDetachSurface();
+    /** GPU 直出是否真正建立；false 表示已降级软件，需回退 Canvas 绘制 */
+    public static native boolean nativeIsDirectActive();
+    /** 返回上次 native 崩溃现场（阶段/信号/地址），无崩溃时为空串 */
+    public static native String nativeCrashReport();
 
     // 即时回溯（rewind）—— 默认关闭，按需开启
     public static native void nativeRewindEnable(boolean enable);

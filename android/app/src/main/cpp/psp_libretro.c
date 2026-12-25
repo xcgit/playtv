@@ -12,6 +12,15 @@
 #include <dlfcn.h>
 #include <time.h>
 #include <android/log.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES2/gl2.h>
+#include <android/native_window.h>
+#include <signal.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <ucontext.h>
+#include <unwind.h>
 #include "libretro.h"
 
 #define LOG_TAG "libretro_bridge"
@@ -90,7 +99,776 @@ static struct {
     char systemDir[512];
     char saveDir[512];
     char romPath[1024];
+    char lastError[256];   // 最近一次加载失败的具体原因，供 Java Toast 显示
 } P;
+
+// PSP 性能档：0=流畅(自动跳帧,默认) 1=均衡 2=画质(不跳帧)
+// 低端投影仪(32位+软件渲染)默认走流畅档，保证游戏实时速度与操作响应。
+// 32 位核心禁用 FastMemory + 改用 IR JIT，64 位保持 JIT + FastMemory
+#define PSP_CPU_CORE    (sizeof(void*) == 4 ? "IR JIT" : "JIT")
+#define PSP_FAST_MEMORY (sizeof(void*) == 4 ? "disabled" : "enabled")
+
+static int sPerfMode = 0;
+void psp_set_perf_mode(int mode) {
+    if (mode < 0) mode = 0;
+    if (mode > 2) mode = 2;
+    sPerfMode = mode;
+}
+int psp_get_perf_mode(void) { return sPerfMode; }
+
+// ---------- PSP GLES 硬件渲染（Mali-G51 等 GPU） ----------
+// PPSSPP 核心带完整 GLES 后端，启用后由 GPU 光栅化替代 CPU 纯软件渲染，
+// 在 32 位无 JIT 的投影仪上可带来 5~10 倍图形提速。
+// 若设备 EGL 创建失败或核心未接受 HW_RENDER，自动降级回软件渲染。
+static int sWantHw = 1; // 默认尝试硬件渲染；可通过设置/API 关闭以回退软件兼容模式
+void psp_reset_hw_probe(void); // 前置声明：on==2 时重置崩溃探针并重试硬件
+void psp_set_hw_render(int on) {
+    if (on == 2) { psp_reset_hw_probe(); return; } // 用户主动重试硬件渲染
+    sWantHw = on ? 1 : 0;
+}
+int psp_get_hw_render(void) { return sWantHw; }
+
+static struct {
+    bool eglReady;   // EGL display/context/surface 已创建
+    bool hwActive;   // 已在渲染线程 makeCurrent 并调用核心 context_reset
+    bool hasCb;      // 已从核心拿到 SET_HW_RENDER 回调
+    bool direct;     // GPU 直出已建立：EGL surface 绑定到 SurfaceView 窗口，零 CPU 回读
+    bool wantDirect; // Java 侧已 attach SurfaceView 窗口，等待渲染线程建立直出
+    bool frameReady; // 核心在本帧 video_refresh 产出了硬件帧，待 C.run() 返回后在帧边界 blit/swap
+    EGLDisplay dpy;
+    EGLConfig cfg;
+    EGLSurface surf;        // 窗口 surface（direct=true）或 pbuffer（direct=false）
+    EGLContext ctx;
+    ANativeWindow* win;     // attach 的 SurfaceView 窗口（direct 时非空）
+    // 离屏 FBO：核心渲染到纹理，再由 blit 程序缩放上屏，全程 GPU
+    GLuint fbo;             // 核心渲染目标 FBO
+    GLuint fboTex;          // FBO 颜色附件纹理
+    GLuint fboDepth;        // FBO 深度附件
+    int fboW, fboH;         // 离屏 FBO 尺寸
+    GLuint blitProg;        // 上屏 blit 着色器程序
+    GLint blitPosLoc;
+    GLint blitUvLoc;
+    GLint blitTexLoc;
+    int winW, winH;         // 窗口 surface 尺寸
+    struct retro_hw_render_callback cb;
+    char renderer[128];
+    char probePath[600]; // 崩溃自愈哨兵文件路径
+    int glesMajor;       // 实际创建的 GLES 主版本 (2/3)
+    bool hwBootRebuilt;  // v7.9：首次 context_reset 后是否已用有效 draw_ 重建 GPU
+    uint8_t* raw;    // 仅软件/诊断用，直出路径不分配
+    size_t rawCap;
+    // v7.13 直出模式手机预览：仅当手机正在看直播时，每 ~120ms 从窗口后缓冲回读一帧
+    uint8_t* prevBuf;
+    int prevW, prevH;
+    bool prevFresh;
+    bool previewWant;
+    int64_t prevNextMs;
+} H;
+
+// ---------- 崩溃现场落盘（native signal handler） ----------
+// 硬件渲染若在投影仪上崩溃，进程重启后 native 状态会复位，常规 diag 看不到现场。
+// 这里注册 SIGSEGV/SIGABRT/SIGBUS 处理器，把崩溃前的阶段标记与故障地址写到
+// systemDir/.psp_crash.log，status 接口读取后即可精确定位崩溃步骤。
+static char g_stage[128] = "initial";
+static char g_vdiag[256] = ""; // 崩溃现场的详细诊断快照（渲染线程预格式化，信号处理器直接写出）
+static char g_crashPath[600] = {0};
+static volatile sig_atomic_t g_crashing = 0;
+// 读档窗口：记录最近一次 loadState 的路径与之后的帧数，若窗口内崩溃则自动隔离坏档
+static char g_lastStatePath[600] = {0};
+static volatile sig_atomic_t g_framesAfterLoad = 9999;
+
+// ---------- 存档后端指纹（16 字节头） ----------
+// PPSSPP 的 savestate 与渲染后端强绑定：软件渲染存的档在硬件直出下 retro_unserialize
+// 会销毁 DrawContext(g_draw) 却未重建，导致 postshader SetScissorRect 解引用 NULL
+// (反汇编 faultPC: ldr r2,[r4,#0x8], r4=NULL, sig=11 addr=0x8 stage=core:run)。
+// 给存档加头，跨后端/跨架构/旧版无头存档一律拒绝，避免一进游戏就崩。
+#define STATE_HDR_MAGIC "AJDSTv1\0"
+typedef struct {
+    char magic[8];      // "AJDSTv1\0"
+    uint8_t backend;    // 1=硬件直出, 0=软件渲染
+    uint8_t abi;        // 4=32位, 8=64位
+    uint16_t reserved;
+    uint32_t payload;   // 原始 savestate 字节数
+} StateHeader;
+#define STATE_HDR_SIZE ((int)sizeof(StateHeader))
+
+#define STAGE(...) do { snprintf(g_stage, sizeof(g_stage), __VA_ARGS__); } while (0)
+
+static void crash_write_str(int fd, const char* s) {
+    if (!s) return;
+    size_t n = strlen(s);
+    ssize_t w = write(fd, s, n);
+    (void) w;
+}
+static void crash_write_int(int fd, int v) {
+    char tmp[32];
+    int i = 0;
+    unsigned int u;
+    if (v < 0) { crash_write_str(fd, "-"); u = (unsigned int)(-(v + 1)) + 1; }
+    else u = (unsigned int) v;
+    do { tmp[i++] = (char)('0' + (u % 10)); u /= 10; } while (u && i < 30);
+    while (i > 0) { char c = tmp[--i]; write(fd, &c, 1); }
+}
+static int g_btFd = -1;
+static int g_btCount = 0;
+static void crash_write_hex(int fd, uintptr_t v) {
+    const char* hx = "0123456789abcdef";
+    char hbuf[16]; int hn = 0;
+    crash_write_str(fd, "0x");
+    if (!v) { crash_write_str(fd, "0"); return; }
+    while (v && hn < 16) { hbuf[hn++] = hx[v & 0xF]; v >>= 4; }
+    while (hn > 0) { char c = hbuf[--hn]; write(fd, &c, 1); }
+}
+static _Unwind_Reason_Code crash_unwind_cb(struct _Unwind_Context* ctx, void* arg) {
+    (void) arg;
+    if (g_btFd < 0 || g_btCount >= 16) return _URC_END_OF_STACK;
+    uintptr_t pc = (uintptr_t) _Unwind_GetIP(ctx);
+    if (pc) {
+        if (g_btCount > 0) crash_write_str(g_btFd, ",");
+        crash_write_hex(g_btFd, pc);
+        g_btCount++;
+    }
+    return _URC_NO_REASON;
+}
+// 核心日志接口：PPSSPP 在 context_reset / GPU_Init / draw_ 建立失败时会打日志。
+// 落盘到 .psp_core.log，随 /api/emulator/status 的 corelog 字段回传，用于把「猜」变成「看」。
+static int g_coreLogFd = -1;
+static void core_log_printf(enum retro_log_level level, const char* fmt, ...) {
+    (void) level;
+    if (g_crashing || !fmt) return;
+    if (g_coreLogFd < 0) {
+        char p[640];
+        snprintf(p, sizeof(p), "%s", g_crashPath[0] ? g_crashPath : "/sdcard/Download/.psp_crash.log");
+        char* dot = strstr(p, ".psp_crash.log");
+        if (dot) strcpy(dot, ".psp_core.log");
+        else snprintf(p, sizeof(p), "/sdcard/Download/.psp_core.log");
+        g_coreLogFd = open(p, O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (g_coreLogFd < 0) return;
+    }
+    // 只保留最近 24KB，避免核心 debug 日志撑爆
+    off_t sz = lseek(g_coreLogFd, 0, SEEK_END);
+    if (sz > 24000) { ftruncate(g_coreLogFd, 0); lseek(g_coreLogFd, 0, SEEK_SET); }
+    char msg[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        if (n > (int) sizeof(msg) - 1) n = (int) sizeof(msg) - 1;
+        write(g_coreLogFd, msg, (size_t) n);
+        if (msg[n - 1] != '\n') write(g_coreLogFd, "\n", 1);
+    }
+}
+
+static void crash_handler(int sig, siginfo_t* info, void* uc) {
+    if (g_crashing) _exit(1);
+    g_crashing = 1;
+    int fd = open(g_crashPath[0] ? g_crashPath : "/sdcard/Download/.psp_crash.log",
+                  O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        crash_write_str(fd, "sig=");
+        crash_write_int(fd, sig);
+        crash_write_str(fd, " addr=0x");
+        // 手写十六进制，避免信号处理器中调用非异步安全函数
+        uintptr_t a = (info && sig == SIGSEGV) ? (uintptr_t) info->si_addr : 0;
+        const char* hex = "0123456789abcdef";
+        char buf[16]; int n = 0;
+        if (!a) { crash_write_str(fd, "0"); }
+        else {
+            while (a && n < 16) { buf[n++] = hex[a & 0xF]; a >>= 4; }
+            while (n > 0) { char c = buf[--n]; write(fd, &c, 1); }
+        }
+        crash_write_str(fd, "\nstage=");
+        crash_write_str(fd, g_stage);
+        crash_write_str(fd, "\nvdiag=");
+        crash_write_str(fd, g_vdiag);
+        // 抓故障 PC + 调用栈（_Unwind_Backtrace，NDK API21 可用，信号处理器安全）。
+        // 输出十六进制，配合 /proc/self/maps 与带符号的 libretro.so 可定位核心内部崩溃点。
+        g_btFd = fd;
+        g_btCount = 0;
+        crash_write_str(fd, "\nbt=");
+        // 0) 故障指令地址（ucontext PC）
+        uintptr_t faultPc = 0;
+        if (uc) {
+            ucontext_t* uctx = (ucontext_t*) uc;
+#if defined(__aarch64__)
+            faultPc = (uintptr_t) uctx->uc_mcontext.pc;
+#elif defined(__arm__)
+            faultPc = (uintptr_t) uctx->uc_mcontext.arm_pc;
+#endif
+        }
+        if (faultPc) { crash_write_hex(fd, faultPc); g_btCount++; }
+        // 1) 栈回溯帧
+        _Unwind_Backtrace(crash_unwind_cb, NULL);
+        // 1.5) 寄存器现场 + 栈顶 48 字：定位崩溃前最后一条调用链（LR=直接调用者返回地址）。
+        //      SetScissorRect 是虚函数，静态扫描找不到调用点，只能靠这里抓真实调用者。
+        if (uc) {
+            ucontext_t* uctx = (ucontext_t*) uc;
+#if defined(__arm__)
+            crash_write_str(fd, "\nregs=lr:0x"); crash_write_hex(fd, (uintptr_t) uctx->uc_mcontext.arm_lr);
+            crash_write_str(fd, " sp:0x"); crash_write_hex(fd, (uintptr_t) uctx->uc_mcontext.arm_sp);
+            crash_write_str(fd, " r0:0x"); crash_write_hex(fd, (uintptr_t) uctx->uc_mcontext.arm_r0);
+            crash_write_str(fd, " r1:0x"); crash_write_hex(fd, (uintptr_t) uctx->uc_mcontext.arm_r1);
+            crash_write_str(fd, " r2:0x"); crash_write_hex(fd, (uintptr_t) uctx->uc_mcontext.arm_r2);
+            crash_write_str(fd, " r3:0x"); crash_write_hex(fd, (uintptr_t) uctx->uc_mcontext.arm_r3);
+            crash_write_str(fd, " r4:0x"); crash_write_hex(fd, (uintptr_t) uctx->uc_mcontext.arm_r4);
+            crash_write_str(fd, " r5:0x"); crash_write_hex(fd, (uintptr_t) uctx->uc_mcontext.arm_r5);
+            crash_write_str(fd, " r6:0x"); crash_write_hex(fd, (uintptr_t) uctx->uc_mcontext.arm_r6);
+            crash_write_str(fd, " r7:0x"); crash_write_hex(fd, (uintptr_t) uctx->uc_mcontext.arm_r7);
+            crash_write_str(fd, " r8:0x"); crash_write_hex(fd, (uintptr_t) uctx->uc_mcontext.arm_r8);
+            crash_write_str(fd, " r9:0x"); crash_write_hex(fd, (uintptr_t) uctx->uc_mcontext.arm_r9);
+            crash_write_str(fd, " r10:0x"); crash_write_hex(fd, (uintptr_t) uctx->uc_mcontext.arm_r10);
+            crash_write_str(fd, " fp:0x"); crash_write_hex(fd, (uintptr_t) uctx->uc_mcontext.arm_fp);
+            crash_write_str(fd, " ip:0x"); crash_write_hex(fd, (uintptr_t) uctx->uc_mcontext.arm_ip);
+            uintptr_t sp = (uintptr_t) uctx->uc_mcontext.arm_sp;
+            if (sp >= 0x1000 && (sp & 3) == 0) {
+                crash_write_str(fd, "\nstk=");
+                const uintptr_t* st = (const uintptr_t*) sp;
+                for (int si = 0; si < 48; si++) {
+                    uintptr_t w = 0;
+                    // 防越界：仅当地址落在合理用户空间范围内才读取
+                    if ((uintptr_t)(st + si) > 0x1000 && (uintptr_t)(st + si) < 0xFFFF0000u) w = st[si];
+                    if (si) crash_write_str(fd, ",");
+                    crash_write_hex(fd, w);
+                }
+            }
+#endif
+        }
+        // 2) 关键 so 的加载基址，用于把绝对 PC 换算成模块内偏移
+        crash_write_str(fd, "\nmaps=");
+        int mfd = open("/proc/self/maps", O_RDONLY);
+        if (mfd >= 0) {
+            char mline[512];
+            int mi = 0;
+            while (mi < (int)sizeof(mline) - 1) {
+                ssize_t r = read(mfd, mline + mi, 1);
+                if (r <= 0) break;
+                if (mline[mi] == '\n') {
+                    mline[mi + 1] = 0;
+                    if (strstr(mline, "libretro.so") || strstr(mline, "libprojemu.so")
+                        || strstr(mline, "libGLESv2") || strstr(mline, "libEGL"))
+                        crash_write_str(fd, mline);
+                    mi = 0;
+                } else {
+                    mi++;
+                }
+            }
+            close(mfd);
+        }
+        crash_write_str(fd, "\n");
+        close(fd);
+        g_btFd = -1;
+    }
+    // 读档窗口内崩溃：把触发崩溃的存档隔离为 .bad，避免下次进游戏反复闪退。
+    // 仅在信号处理器末尾执行（崩溃日志已落盘），随后立即恢复默认处理退出。
+    if (g_lastStatePath[0] && g_framesAfterLoad < 30) {
+        char bad[640];
+        snprintf(bad, sizeof(bad), "%s.bad", g_lastStatePath);
+        rename(g_lastStatePath, bad);
+    }
+    // 恢复默认处理后再次触发，让系统产生标准 tombstone
+    signal(sig, SIG_DFL);
+    raise(sig);
+    _exit(1);
+}
+static void crash_install(const char* systemDir) {
+    if (systemDir && systemDir[0])
+        snprintf(g_crashPath, sizeof(g_crashPath), "%s/.psp_crash.log", systemDir);
+    else
+        snprintf(g_crashPath, sizeof(g_crashPath), "/sdcard/Download/.psp_crash.log");
+    g_crashing = 0;
+    if (g_coreLogFd >= 0) { close(g_coreLogFd); g_coreLogFd = -1; }
+    // 每次进游戏清空核心日志，避免上一局的旧日志干扰本次诊断
+    if (g_crashPath[0]) {
+        char lp[640];
+        snprintf(lp, sizeof(lp), "%s", g_crashPath);
+        char* dot = strstr(lp, ".psp_crash.log");
+        if (dot) { strcpy(dot, ".psp_core.log"); unlink(lp); }
+    }
+    STAGE("init");
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = crash_handler;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);
+}
+const char* psp_crash_report(void) {
+    static char buf[512];
+    buf[0] = 0;
+    if (!g_crashPath[0]) return buf;
+    FILE* f = fopen(g_crashPath, "r");
+    if (!f) return buf;
+    size_t r = fread(buf, 1, sizeof(buf) - 1, f);
+    buf[r] = 0;
+    fclose(f);
+    return buf;
+}
+
+// PPSSPP 的 glsym 在启动时解析全部 GLES2 标准函数 + 扩展函数。
+// Android 上 eglGetProcAddress 对标准 GLES2 函数通常返回 NULL，必须优先
+// 从 libGLESv2.so 显式 dlsym（RTLD_GLOBAL 让核心的 dlsym 也能命中），
+// 否则核心拿到 NULL 函数指针，在 retro_run() 里调用即 sig=11 addr=0x0。
+static void* g_glesLib = NULL;
+static void (*lr_get_proc_address(const char* name))(void) {
+    if (!g_glesLib) g_glesLib = dlopen("libGLESv2.so", RTLD_NOW | RTLD_GLOBAL);
+    void* p = g_glesLib ? dlsym(g_glesLib, name) : NULL;
+    if (!p) p = (void*) eglGetProcAddress(name);
+    if (!p) p = dlsym(RTLD_DEFAULT, name);
+    return (void (*)(void)) p;
+}
+// v7.3 GPU 直出：核心始终渲染到默认帧缓冲 0（即已绑定的 EGL 窗口 surface），
+// 由 eglSwapBuffers 直接上屏，零 FBO / 零 blit / 零 glReadPixels。
+// 关键：v6.9 证明核心在 fb=0 下能稳定跑 53 帧；v7.0/v7.1 让核心渲染到自建 FBO
+// （返回 H.fbo）后稳定崩在 vr=13 core:run addr=0x8。32 位 PPSSPP 的 GLES2 后端对
+// 外部 FBO 有隐含假设（stencil/attachment/glDrawBuffers），在 Mali-G51 上触发空指针，
+// 因此回到 fb=0 这条已验证稳定的核心路径。
+static uintptr_t lr_get_current_framebuffer(void) {
+    return 0;
+}
+
+static bool hw_egl_create(void) {
+    STAGE("egl:create");
+    memset(&H, 0, sizeof(H));
+    H.dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (H.dpy == EGL_NO_DISPLAY) { LOGE("EGL: no display"); return false; }
+    EGLint major = 0, minor = 0;
+    if (!eglInitialize(H.dpy, &major, &minor)) { LOGE("EGL: init failed"); return false; }
+    if (!eglBindAPI(EGL_OPENGL_ES_API)) { LOGE("EGL: bind GLES API failed"); return false; }
+    // 核心是 USING_GLES2 构建（GL 符号全是 GLES2），优先 GLES2 上下文最匹配；
+    // GLES3 不可用或兼容问题再尝试 GLES2 的其它配置。
+    // v7.8 优先 GLES3：PPSSPP 的 Draw::OpenGLContext 需要 GL_EXT_shader_texture_lod /
+    // 非幂等纹理等能力，GLES2 上下文下部分 32 位 Mali 驱动创建 draw_ 失败并留 NULL，
+    // 直到 CopyToOutput 解引用 draw_->GetDataFormatSupport 才崩。GLES3 上下文向后兼容
+    // GLES2 核心调用，且能提供更完整的扩展；失败再回退 GLES2。
+    const int versions[2] = { 3, 2 };
+    bool ok = false;
+    for (int vi = 0; vi < 2 && !ok; vi++) {
+        int ver = versions[vi];
+        EGLint renderable = (ver == 3) ? EGL_OPENGL_ES3_BIT_KHR : EGL_OPENGL_ES2_BIT;
+        // 先试带 16 位深度缓冲，失败再放宽到不要求深度：
+        // 部分 Mali-G51 pbuffer 驱动在 EGL_DEPTH_SIZE=16 下 chooseConfig 返回空。
+        for (int di = 0; di < 2 && !ok; di++) {
+        EGLint depth = di == 0 ? 16 : 0;
+        // 必须支持 EGL_WINDOW_BIT：GPU 直出要把 EGL surface 绑到 SurfaceView 窗口。
+        // 同时保留 PBUFFER_BIT 供 psp_init 阶段（窗口尚未创建）做冒烟测试。
+        const EGLint cfgAttr[] = {
+            EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
+            EGL_RENDERABLE_TYPE, renderable,
+            EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+            EGL_DEPTH_SIZE, depth,
+            EGL_NONE
+        };
+        EGLint n = 0;
+        if (!eglChooseConfig(H.dpy, cfgAttr, &H.cfg, 1, &n) || n < 1) continue;
+        const EGLint ctxAttr[] = { EGL_CONTEXT_CLIENT_VERSION, ver, EGL_NONE };
+        H.ctx = eglCreateContext(H.dpy, H.cfg, EGL_NO_CONTEXT, ctxAttr);
+        if (H.ctx == EGL_NO_CONTEXT) continue;
+        const EGLint surfAttr[] = { EGL_WIDTH, 640, EGL_HEIGHT, 480, EGL_NONE };
+        H.surf = eglCreatePbufferSurface(H.dpy, H.cfg, surfAttr);
+        if (H.surf == EGL_NO_SURFACE) {
+            eglDestroyContext(H.dpy, H.ctx); H.ctx = EGL_NO_CONTEXT; continue;
+        }
+        // 冒烟测试：真正绑定并读一次 GL 版本，确认驱动可用，避免坏驱动让核心崩溃
+        STAGE("egl:smoke_makeCurrent");
+        if (!eglMakeCurrent(H.dpy, H.surf, H.surf, H.ctx)) {
+            LOGE("EGL: makeCurrent smoke failed 0x%x", eglGetError());
+            eglDestroySurface(H.dpy, H.surf); H.surf = EGL_NO_SURFACE;
+            eglDestroyContext(H.dpy, H.ctx); H.ctx = EGL_NO_CONTEXT;
+            continue;
+        }
+        STAGE("egl:smoke_glGetString");
+        const char* glver = (const char*) glGetString(GL_VERSION);
+        const char* glren = (const char*) glGetString(GL_RENDERER);
+        LOGI("EGL GLES%d smoke: ver=%s ren=%s", ver, glver ? glver : "(null)", glren ? glren : "(null)");
+        if (!glver || !glver[0]) {
+            eglMakeCurrent(H.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            eglDestroySurface(H.dpy, H.surf); H.surf = EGL_NO_SURFACE;
+            eglDestroyContext(H.dpy, H.ctx); H.ctx = EGL_NO_CONTEXT;
+            continue;
+        }
+        H.glesMajor = ver;
+        if (glren) { snprintf(H.renderer, sizeof(H.renderer), "%s", glren); H.renderer[60] = 0; }
+        // 解绑，等渲染线程 hw_activate() 再绑定，避免跨线程持有当前上下文
+        eglMakeCurrent(H.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        ok = true;
+        } // depth loop
+    }
+    if (!ok) { LOGE("EGL: no usable GLES3/GLES2 context"); return false; }
+    H.eglReady = true;
+    LOGI("EGL ready: %d.%d GLES%d renderer=%s", major, minor, H.glesMajor, H.renderer);
+    return true;
+}
+
+// ---------- GPU 直出：离屏 FBO + 全屏 blit 着色器 ----------
+// 核心渲染到离屏 FBO(H.fbo)，再由极简 GLES2 程序把 FBO 纹理贴到窗口默认帧缓冲并
+// eglSwapBuffers 直接上屏。全程 GPU，零 glReadPixels / 零 CPU 像素回读。
+static GLuint blit_compile(GLenum type, const char* src) {
+    GLuint sh = glCreateShader(type);
+    glShaderSource(sh, 1, &src, NULL);
+    glCompileShader(sh);
+    GLint ok = 0;
+    glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[256]; GLint len = 0;
+        glGetShaderInfoLog(sh, sizeof(log) - 1, &len, log);
+        log[len > 0 ? len : 0] = 0;
+        LOGE("blit shader compile failed: %s", log);
+        glDeleteShader(sh);
+        return 0;
+    }
+    return sh;
+}
+static bool blit_program_init(void) {
+    static const char* VS =
+        "attribute vec2 aPos; attribute vec2 aUv; varying vec2 vUv;\n"
+        "void main(){ vUv=aUv; gl_Position=vec4(aPos,0.0,1.0); }\n";
+    static const char* FS =
+        "precision mediump float; varying vec2 vUv; uniform sampler2D uTex;\n"
+        "void main(){ gl_FragColor=texture2D(uTex,vUv); }\n";
+    GLuint vs = blit_compile(GL_VERTEX_SHADER, VS);
+    GLuint fs = blit_compile(GL_FRAGMENT_SHADER, FS);
+    if (!vs || !fs) { if (vs) glDeleteShader(vs); if (fs) glDeleteShader(fs); return false; }
+    GLuint p = glCreateProgram();
+    glAttachShader(p, vs); glAttachShader(p, fs);
+    glLinkProgram(p);
+    glDeleteShader(vs); glDeleteShader(fs);
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) { LOGE("blit program link failed"); glDeleteProgram(p); return false; }
+    H.blitProg = p;
+    H.blitPosLoc = glGetAttribLocation(p, "aPos");
+    H.blitUvLoc = glGetAttribLocation(p, "aUv");
+    H.blitTexLoc = glGetUniformLocation(p, "uTex");
+    return true;
+}
+static void fbo_release(void) {
+    if (H.fbo) { glDeleteFramebuffers(1, &H.fbo); H.fbo = 0; }
+    if (H.fboTex) { glDeleteTextures(1, &H.fboTex); H.fboTex = 0; }
+    if (H.fboDepth) { glDeleteRenderbuffers(1, &H.fboDepth); H.fboDepth = 0; }
+    H.fboW = H.fboH = 0;
+}
+static bool fbo_create(int w, int h) {
+    fbo_release();
+    if (w < 16 || h < 16) { w = 480; h = 272; }
+    glGenFramebuffers(1, &H.fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, H.fbo);
+    glGenTextures(1, &H.fboTex);
+    glBindTexture(GL_TEXTURE_2D, H.fboTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, H.fboTex, 0);
+    glGenRenderbuffers(1, &H.fboDepth);
+    glBindRenderbuffer(GL_RENDERBUFFER, H.fboDepth);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, H.fboDepth);
+    GLint st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
+    if (st != GL_FRAMEBUFFER_COMPLETE) {
+        LOGE("FBO incomplete: 0x%x", (unsigned) st);
+        fbo_release();
+        return false;
+    }
+    H.fboW = w; H.fboH = h;
+    LOGI("FBO %dx%d ready", w, h);
+    return true;
+}
+// v7.3 帧边界呈现：核心已把整帧渲染到默认帧缓冲 0（窗口 surface），
+// 只需 eglSwapBuffers 上屏。零 FBO / 零 blit / 零 GL 状态改动 / 零 CPU 回读。
+static void hw_direct_present(unsigned gameW, unsigned gameH) {
+    (void) gameW; (void) gameH;
+    if (!H.direct) return;
+    STAGE("direct:makeCurrent");
+    if (eglGetCurrentContext() != H.ctx) {
+        if (!eglMakeCurrent(H.dpy, H.surf, H.surf, H.ctx)) {
+            LOGE("direct: makeCurrent failed 0x%x", eglGetError());
+            return;
+        }
+    }
+    EGLint ww = 0, wh = 0;
+    eglQuerySurface(H.dpy, H.surf, EGL_WIDTH, &ww);
+    eglQuerySurface(H.dpy, H.surf, EGL_HEIGHT, &wh);
+    if (ww <= 0 || wh <= 0) return;
+    H.winW = ww; H.winH = wh;
+    // v7.13：手机预览。仅当手机端正在拉流（Java 侧 nativeSetPreviewWant(true)）时，
+    // 在 eglSwapBuffers 之前回读一帧默认帧缓冲（约 8fps）。此时上下文/渲染结果确定，
+    // 且不改变任何核心 GL 状态；手机不观看时零开销。
+    if (H.previewWant && H.prevBuf && H.prevW == ww && H.prevH == wh) {
+        int64_t tnow = psp_now_ms();
+        if (tnow >= H.prevNextMs) {
+            glPixelStorei(GL_PACK_ALIGNMENT, 4);
+            glReadPixels(0, 0, ww, wh, GL_RGBA, GL_UNSIGNED_BYTE, H.prevBuf);
+            H.prevFresh = true;
+            H.prevNextMs = tnow + 150;
+        }
+    }
+    STAGE("direct:swap");
+    eglSwapBuffers(H.dpy, H.surf);
+}
+
+// 由 Java surfaceCreated/Changed 调用，记录窗口；真正的 EGL/FBO 建立在渲染线程 hw_direct_setup 完成
+void psp_attach_window(void* nativeWindow) {
+    H.win = (ANativeWindow*) nativeWindow;
+    H.wantDirect = (H.win != NULL);
+    LOGI("psp_attach_window: win=%p wantDirect=%d", H.win, H.wantDirect ? 1 : 0);
+}
+void psp_detach_window(void) {
+    if (H.win) { ANativeWindow_release(H.win); H.win = NULL; }
+    H.wantDirect = false;
+    H.direct = false;
+}
+
+// 在渲染线程首次进入 hw_ensure 时建立窗口 surface，让核心直接渲染到默认帧缓冲 0。
+// 失败时保留原 pbuffer surface 完好，并清 wantDirect 避免每帧重试。
+static bool hw_direct_setup(void) {
+    STAGE("direct:setup");
+    if (!H.eglReady || !H.win) return false;
+    // 窗口 buffer 尺寸锁定为 PSP 原生分辨率（480x272），与核心输出一致，
+    // 核心 glViewport 铺满整个窗口；SurfaceFlinger 负责按 SurfaceView 比例拉伸上屏。
+    int w = (P.vw >= 16 && P.vh >= 16) ? (int) P.vw : 480;
+    int h = (P.vw >= 16 && P.vh >= 16) ? (int) P.vh : 272;
+    ANativeWindow_setBuffersGeometry(H.win, w, h, 0);
+    EGLSurface winSurf = eglCreateWindowSurface(H.dpy, H.cfg, H.win, NULL);
+    if (winSurf == EGL_NO_SURFACE) {
+        LOGE("direct: eglCreateWindowSurface failed 0x%x", eglGetError());
+        H.wantDirect = false;
+        return false;
+    }
+    STAGE("direct:makeCurrent");
+    // 先解绑旧 pbuffer，再绑定窗口 surface 做冒烟
+    eglMakeCurrent(H.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (!eglMakeCurrent(H.dpy, winSurf, winSurf, H.ctx)) {
+        LOGE("direct: makeCurrent failed 0x%x", eglGetError());
+        eglMakeCurrent(H.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroySurface(H.dpy, winSurf);
+        eglMakeCurrent(H.dpy, H.surf, H.surf, H.ctx);
+        H.wantDirect = false;
+        return false;
+    }
+    // 全部就绪后才销毁冒烟 pbuffer 并切换到窗口 surface
+    if (H.surf != EGL_NO_SURFACE && H.surf != winSurf) eglDestroySurface(H.dpy, H.surf);
+    H.surf = winSurf;
+    H.direct = true;
+    H.frameReady = false;
+    H.fboW = w; H.fboH = h;
+    // v7.13 手机预览回读缓冲（窗口尺寸）
+    free(H.prevBuf);
+    H.prevBuf = (uint8_t*) malloc((size_t) w * (size_t) h * 4);
+    H.prevW = H.prevBuf ? w : 0;
+    H.prevH = H.prevBuf ? h : 0;
+    H.prevFresh = false;
+    H.prevNextMs = 0;
+    // 窗口 surface 已切换，必须让核心重建 GL 资源（ContextReset）
+    H.hwActive = false;
+    LOGI("PSP GPU direct ready (fb=0): %dx%d renderer=%s", w, h, H.renderer);
+    return true;
+}
+
+static void hw_egl_destroy(void) {
+    if (H.dpy != EGL_NO_DISPLAY) {
+        // 删除 GL 对象前必须保持 context current，否则调用落在空 context 上
+        if (eglGetCurrentContext() == H.ctx) {
+            if (H.blitProg) { glDeleteProgram(H.blitProg); H.blitProg = 0; }
+            fbo_release();
+        }
+        eglMakeCurrent(H.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        if (H.surf != EGL_NO_SURFACE) eglDestroySurface(H.dpy, H.surf);
+        if (H.ctx != EGL_NO_CONTEXT) eglDestroyContext(H.dpy, H.ctx);
+        eglTerminate(H.dpy);
+    }
+    if (H.win) { ANativeWindow_release(H.win); H.win = NULL; }
+    free(H.prevBuf);
+    free(H.raw);
+    memset(&H, 0, sizeof(H));
+}
+
+// 崩溃自愈哨兵：.hw_probe 记录硬件渲染的连续崩溃次数。
+// 每次尝试硬件渲染前递增；连续崩溃 2 次后自动锁定软件渲染，避免无限闪退；
+// 硬件稳定渲染 20 帧后清零，用户也可通过设置「硬件 GLES」主动清零重试。
+static int hw_probe_read(const char* systemDir) {
+    if (!systemDir || !systemDir[0]) return 0;
+    char p[600];
+    snprintf(p, sizeof(p), "%s/.hw_probe", systemDir);
+    FILE* f = fopen(p, "r");
+    if (!f) return 0;
+    int n = 0;
+    if (fscanf(f, "%d", &n) != 1 || n < 0) n = 0;
+    fclose(f);
+    return n;
+}
+static void hw_probe_write(const char* systemDir, int count) {
+    if (!systemDir || !systemDir[0]) return;
+    snprintf(H.probePath, sizeof(H.probePath), "%s/.hw_probe", systemDir);
+    FILE* f = fopen(H.probePath, "w");
+    if (f) { fprintf(f, "%d", count); fclose(f); }
+    else H.probePath[0] = 0;
+}
+static void hw_probe_clear(void) {
+    if (H.probePath[0]) { remove(H.probePath); H.probePath[0] = 0; }
+    else if (P.systemDir[0]) {
+        char p[600]; snprintf(p, sizeof(p), "%s/.hw_probe", P.systemDir); remove(p);
+    }
+}
+static void crash_clear(void) {
+    if (g_crashPath[0]) remove(g_crashPath);
+}
+// 判断上次崩溃是否发生在已修复的崩溃点：
+//  - state:postload_run（v6.5 修复：读档后不再裸跑 C.run()）
+//  - video:glReadPixels / makeCurrent / bindFbo / glFinish（v6.6/v6.8 修复：回读前绑定 EGL 上下文）
+//  - core:run 且 vdiag 显示 ver=6.8 hw=1 egl=1（v6.8 硬件已全线打通，仅因 32 位核心
+//    FastMemory/JIT 配置不当在 core:run 内部空指针；v6.9 改用 IR JIT + 关 FastMemory）
+// 这类崩溃不代表硬件渲染本身不可用，不应消耗硬件重试次数、更不应把旧探针锁死。
+static bool crash_is_fixed_bug(void) {
+    if (!g_crashPath[0]) return false;
+    FILE* f = fopen(g_crashPath, "r");
+    if (!f) return false;
+    char buf[512];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    if (strstr(buf, "stage=state:postload_run") != NULL
+        || strstr(buf, "stage=video:glReadPixels") != NULL
+        || strstr(buf, "stage=video:makeCurrent") != NULL
+        || strstr(buf, "stage=video:bindFbo") != NULL
+        || strstr(buf, "stage=video:glFinish") != NULL)
+        return true;
+    if (strstr(buf, "stage=core:run") != NULL
+        && strstr(buf, "ver=6.8") != NULL
+        && strstr(buf, "hw=1 egl=1") != NULL)
+        return true;
+    // v7.0 彻底重写为 GPU 直出，删除了 glReadPixels 回读路径；
+    // 旧版遗留的回读崩溃（ver=6.9 glReadPixels）与直出新架构无关，不该锁死硬件。
+    if (strstr(buf, "stage=video:glReadPixels") != NULL
+        && strstr(buf, "ver=6.9") != NULL)
+        return true;
+    // v7.0/v7.1 的 core:run 空指针：v7.0 在 video_refresh 回调栈内做 blit/swap，
+    // v7.1 移到帧边界但核心仍渲染到自建 FBO(fb=H.fbo)，两者都稳定崩在 vr=13。
+    // v7.3 回到 fb=0 默认帧缓冲直出（v6.9 已验证核心在 fb=0 稳定跑 53 帧），
+    // 这些旧崩溃代表已修复的 bug，不该锁死硬件直出。
+    if (strstr(buf, "stage=core:run") != NULL
+        && strstr(buf, "direct=1") != NULL
+        && (strstr(buf, "ver=7.0") != NULL || strstr(buf, "ver=7.1") != NULL
+            || strstr(buf, "ver=7.3") != NULL || strstr(buf, "ver=7.4") != NULL
+            || strstr(buf, "ver=7.7") != NULL || strstr(buf, "ver=7.8") != NULL))
+        return true;
+    return false;
+}
+// 一次性哨兵：针对「已修复崩溃点」只给一次硬件重试机会，避免新版仍崩时无限闪退。
+static const char* fix_retry_path(void) {
+    static char p[620];
+    // 优先用 g_crashPath 所在目录（psp_init 前后都有效），回退 P.systemDir
+    const char* base = NULL;
+    if (g_crashPath[0]) {
+        const char* slash = strrchr(g_crashPath, '/');
+        if (slash) {
+            size_t len = (size_t)(slash - g_crashPath);
+            if (len < sizeof(p) - 24) {
+                memcpy(p, g_crashPath, len);
+                memcpy(p + len, "/.hw_fix_tried", 15);
+                return p;
+            }
+        }
+    }
+    base = P.systemDir[0] ? P.systemDir : NULL;
+    if (!base) return NULL;
+    snprintf(p, sizeof(p), "%s/.hw_fix_tried", base);
+    return p;
+}
+// 每次核心崩溃根因有实质修复时升级此版本，放行一次干净的硬件直出机会：
+// 7.9 修复 context_reset 时序：首次 hw_ensure 后立即 C.reset() 令核心以有效
+// draw_ 重建 GPU，根除 draw_->SetScissorRect(this=NULL) 的 core:run addr=0x8 崩溃。
+// 7.10：v7.9 的 C.reset() 未能根除 core:run addr=0x8；本版在崩溃现场额外抓取
+// 寄存器(LR/SP)与栈顶，精确定位调用 SetScissorRect 的上游后再做核心层修复。
+// 7.11（真根因，桥接层 1 行修复）：崩溃现场 LR=PresentationCommon::CopyToOutput+0x1c0，
+// faultPC=Draw::OpenGLContext::SetScissorRect+0x18（curRenderStep_==NULL 解引用 [r4,#8]）。
+// 原因是本桥接在 sPerfMode==0 时把 ppsspp_skip_buffer_effects 设为 enabled，核心
+// g_Config.bSkipBufferEffects=true → useBufferedRendering_=false，走
+// PrepareCopyDisplayToOutput→DrawFramebufferToOutput→CopyToOutput 这条「无缓冲」路径；
+// 它在 EmuFrame 的 draw->BindFramebufferAsRenderTarget(PrimarySwapchain,"BackBuffer")
+// 之前执行，一旦该帧末尾没有活动的 GLRenderStep（flush/readback 后 curRenderStep_=nullptr），
+// CopyToOutput 首行 draw_->SetScissorRect(0,0,480,272) 必然空指针崩溃。
+// 修复：始终上报 disabled，让核心走标准有缓冲渲染（内部 FBO → BackBuffer 绑定后 CopyToOutput）。
+#define FIX_RETRY_VER "7.23"
+static bool fix_retry_used(void) {
+    const char* p = fix_retry_path();
+    if (!p) return false;
+    FILE* f = fopen(p, "r");
+    if (!f) return false;
+    char buf[16] = {0};
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    return strcmp(buf, FIX_RETRY_VER) == 0;
+}
+static void fix_retry_mark(void) {
+    const char* p = fix_retry_path();
+    if (!p) return;
+    FILE* f = fopen(p, "w");
+    if (f) { fputs(FIX_RETRY_VER, f); fclose(f); }
+}
+static void fix_retry_clear(void) {
+    const char* p = fix_retry_path();
+    if (p) remove(p);
+}
+void psp_reset_hw_probe(void) {
+    hw_probe_clear();
+    crash_clear();
+    fix_retry_clear();
+    sWantHw = 1;
+}
+
+// 必须在运行核心的渲染线程上首次调用：绑定 EGL 上下文并让核心重建 GL 资源。
+// 关键：retro_run / retro_unserialize / retro_serialize / retro_reset 任一调用前
+// 都必须先完成，否则核心会在无 GL 上下文时启动 GPU 线程导致段错误闪退。
+static bool hw_ensure(void) {
+    if (!H.eglReady || !H.hasCb) return false;
+    // Java 侧已 attach SurfaceView 窗口：在渲染线程建立 GPU 直出（窗口 surface + 离屏 FBO + blit）
+    if (H.wantDirect && !H.direct) {
+        if (!hw_direct_setup()) {
+            LOGE("PSP GPU direct setup failed, abort HW (no glReadPixels fallback)");
+            return false;
+        }
+    }
+    STAGE("hw:makeCurrent");
+    if (!eglMakeCurrent(H.dpy, H.surf, H.surf, H.ctx)) {
+        LOGE("EGL: makeCurrent failed: 0x%x", eglGetError());
+        return false;
+    }
+    if (H.hwActive) return true;
+    STAGE("hw:context_reset");
+    if (H.cb.context_reset) H.cb.context_reset();
+    // 校验核心确实建立了可用 GL 上下文：若 glGetString 返回空，说明驱动/函数指针
+    // 解析失败，此时绝不能让核心裸跑 C.run()（会在 GPU 线程空指针 sig=11）。
+    const char* v = (const char*) glGetString(GL_VERSION);
+    if (!v || !v[0]) {
+        LOGE("PSP HW: context_reset produced no GL_VERSION, abort HW");
+        if (H.cb.context_destroy) H.cb.context_destroy();
+        eglMakeCurrent(H.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        H.eglReady = false; H.hwActive = false; H.hasCb = false;
+        return false;
+    }
+    H.hwActive = true;
+    const char* r = (const char*) glGetString(GL_RENDERER);
+    if (r) {
+        snprintf(H.renderer, sizeof(H.renderer), "%s", r);
+        if (strlen(H.renderer) > 60) H.renderer[60] = 0;
+    }
+    LOGI("PSP GLES HW active: %s", H.renderer);
+    return true;
+}
+
+const char* psp_hw_renderer(void) { return H.hwActive ? H.renderer : ""; }
+bool psp_hw_active(void) { return H.hwActive; }
+// Java 侧据此判断 GPU 直出是否真正建立；若 false（降级软件）则回退 Canvas 绘制
+bool psp_is_direct_active(void) { return H.direct && H.hwActive; }
 
 // ---------- platform detection ----------
 static bool ext_is(const char* path, const char* const* exts) {
@@ -125,7 +903,30 @@ static const char* core_so_name(LrPlatform p) {
 
 // ---------- libretro callbacks ----------
 static void lr_video_refresh(const void* data, unsigned width, unsigned height, size_t pitch) {
-    if (!data || data == RETRO_HW_FRAME_BUFFER_VALID || width == 0 || height == 0) return;
+    if (width == 0 || height == 0) return;
+    // ---- GLES 硬件帧（GPU 直出）：核心已渲染到离屏 FBO ----
+    // 关键（v7.1）：video_refresh 是在 C.run() 调用栈内部被核心回调的，此时绝对不能
+    // 碰 GL/EGL 状态（不能 eglMakeCurrent / glBindFramebuffer(0) / blit / eglSwapBuffers，
+    // 更不能 fbo_create 删掉核心正在绑定的 FBO 或重入 context_reset）。v7.0 正是因为在
+    // 回调里做这些操作破坏了核心 GL 状态机，导致 32 位 PPSSPP 在 core:run 空指针
+    // sig=11 addr=0x8 且画面黑。这里只记录「本帧有硬件帧」与输出尺寸，真正的 blit/swap
+    // 推迟到 psp_run_frame() 中 C.run() 返回后的帧边界执行（栈外、核心已让出 GL）。
+    if (data == RETRO_HW_FRAME_BUFFER_VALID) {
+        if (!H.hwActive || !H.direct) return;
+        P.vw = width;
+        P.vh = height;
+        H.frameReady = true;
+        P.vrCalls++;
+        P.lastPitch = (unsigned) width * 4;
+        snprintf(g_vdiag, sizeof(g_vdiag),
+                 "ver=7.23 direct=1 fbo=%dx%d win=%dx%d gles=%d hw=%d egl=%d cpu=%s fm=%s",
+                 H.fboW, H.fboH, H.winW, H.winH, H.glesMajor,
+                 H.hwActive ? 1 : 0, H.eglReady ? 1 : 0, PSP_CPU_CORE, PSP_FAST_MEMORY);
+        // 稳定输出若干帧后确认硬件渲染可用，清除崩溃探针与崩溃现场
+        if (P.vrCalls >= 20) { hw_probe_clear(); crash_clear(); fix_retry_clear(); }
+        return;
+    }
+    if (!data) return;
     P.vrCalls++;
     P.lastPitch = pitch;
     size_t need = (size_t) width * height;
@@ -292,12 +1093,25 @@ static bool lr_environment(unsigned cmd, void* data) {
             const char* key = v->key;
             v->value = NULL;
             if (P.platform == LR_PSP) {
-                if (!strcmp(key, "ppsspp_backend"))                 v->value = "none";
-                else if (!strcmp(key, "ppsspp_software_rendering"))  v->value = "enabled";
-                else if (!strcmp(key, "ppsspp_cpu_core"))            v->value = "JIT";
+                if (!strcmp(key, "ppsspp_backend"))                 v->value = H.eglReady ? "opengl" : "none";
+                else if (!strcmp(key, "ppsspp_software_rendering"))  v->value = H.eglReady ? "disabled" : "enabled";
+                // 32 位 armeabi-v7a 上 ARMv7 Dynarec JIT 与 FastMemory 在电视盒 SoC
+                // (Mali-G51 等) 极易产生固定 addr=0x8 的空指针崩溃：FastMemory 需要
+                // 4GB 对齐的 auto-mirror 虚拟地址窗口，32 位进程地址空间不足时 base=NULL，
+                // guest 内存访问即 NULL+offset；Dynarec JIT 生成代码也会解引用非法指针。
+                // 32 位改用 IR JIT + 关闭 FastMemory（走带 NULL 检查的安全内存路径），
+                // 图形仍由 GLES 硬件渲染承担，流畅度不受软件光栅拖累。
+                else if (!strcmp(key, "ppsspp_cpu_core"))            v->value = PSP_CPU_CORE;
                 else if (!strcmp(key, "ppsspp_internal_resolution")) v->value = "480x272";
-                else if (!strcmp(key, "ppsspp_frameskip"))           v->value = "0";
-                else if (!strcmp(key, "ppsspp_auto_frameskip"))      v->value = "disabled";
+                else if (!strcmp(key, "ppsspp_frameskip"))           v->value = (sPerfMode == 0) ? "3" : (sPerfMode == 1) ? "2" : "0";
+                else if (!strcmp(key, "ppsspp_auto_frameskip"))      v->value = (sPerfMode == 2) ? "disabled" : "enabled";
+                else if (!strcmp(key, "ppsspp_fast_memory"))         v->value = PSP_FAST_MEMORY;
+                else if (!strcmp(key, "ppsspp_ignore_bad_memory_access")) v->value = "enabled";
+                else if (!strcmp(key, "ppsspp_lower_resolution_for_effects")) v->value = (sPerfMode == 0) ? "enabled" : "disabled";
+                // 不得设为 enabled：PPSSPP libretro + GL 在 skip buffer effects 下，呈现走
+                // DrawFramebufferToOutput→CopyToOutput，早于 EmuFrame 的 BackBuffer 绑定，
+                // curRenderStep_ 为空时 SetScissorRect 空指针崩溃（v7.10 addr=0x8 真根因）。
+                else if (!strcmp(key, "ppsspp_skip_buffer_effects"))          v->value = "disabled";
                 else if (!strcmp(key, "ppsspp_frame_duplication"))   v->value = "disabled";
                 else if (!strcmp(key, "ppsspp_cropto16x9"))          v->value = "disabled";
                 else if (!strcmp(key, "ppsspp_io_timing_method"))    v->value = "Fast";
@@ -323,7 +1137,34 @@ static bool lr_environment(unsigned cmd, void* data) {
             }
             return v->value != NULL;
         }
-        case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+        case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER: {
+            if (!H.eglReady) return false;
+            enum retro_hw_context_type* t = (enum retro_hw_context_type*) data;
+            *t = RETRO_HW_CONTEXT_OPENGLES3;
+            return true;
+        }
+        case RETRO_ENVIRONMENT_SET_HW_RENDER: {
+            if (!H.eglReady || !data) return false;
+            struct retro_hw_render_callback* cb = (struct retro_hw_render_callback*) data;
+            if (cb->context_type != RETRO_HW_CONTEXT_OPENGLES2 &&
+                cb->context_type != RETRO_HW_CONTEXT_OPENGLES3 &&
+                cb->context_type != RETRO_HW_CONTEXT_OPENGL) {
+                LOGE("core requested unsupported hw context %d", (int) cb->context_type);
+                return false;
+            }
+            H.cb = *cb;
+            H.cb.get_current_framebuffer = lr_get_current_framebuffer;
+            H.cb.get_proc_address = lr_get_proc_address;
+            *cb = H.cb;
+            H.hasCb = true;
+            LOGI("HW_RENDER accepted: type=%d bottom_left=%d", (int) cb->context_type, cb->bottom_left_origin);
+            return true;
+        }
+        case RETRO_ENVIRONMENT_GET_LOG_INTERFACE: {
+            struct retro_log_callback* cb = (struct retro_log_callback*) data;
+            if (cb) { cb->log = core_log_printf; return true; }
+            return false;
+        }
         case RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION:
         case RETRO_ENVIRONMENT_SET_MESSAGE:
         case RETRO_ENVIRONMENT_SET_MESSAGE_EXT:
@@ -336,8 +1177,6 @@ static bool lr_environment(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
         case RETRO_ENVIRONMENT_SET_VARIABLES:
         case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
-        case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
-        case RETRO_ENVIRONMENT_SET_HW_RENDER:
             return false;
         case RETRO_ENVIRONMENT_GET_VFS_INTERFACE:
             return false;
@@ -363,16 +1202,45 @@ static void psp_teardown(void) {
         dlclose(C.h);
     }
     memset(&C, 0, sizeof(C));
+    // 注意：此处绝不能清 .hw_probe 崩溃探针！psp_init() 每次都会先调用
+    // psp_teardown()，若在这里清探针，则「崩溃→探针写入→重进清探针→再次崩溃」
+    // 会无限循环。探针只在硬件稳定渲染 20 帧或用户主动重试时才清除。
+    hw_egl_destroy();
     free(P.video);
     memset(&P, 0, sizeof(P));
 }
 
 bool psp_init(const char* romPath, const char* saveDir, const char* systemDir) {
     psp_teardown();
+    crash_install(systemDir);
+    P.lastError[0] = 0;
     snprintf(P.romPath, sizeof(P.romPath), "%s", romPath);
     if (saveDir) snprintf(P.saveDir, sizeof(P.saveDir), "%s", saveDir);
     if (systemDir) snprintf(P.systemDir, sizeof(P.systemDir), "%s", systemDir);
     P.platform = detect_platform(romPath);
+    // 仅 PSP(PPSSPP) 启用 GLES 硬件渲染；PS1/NDS 核心无对应 GLES 桥接，保持软件渲染。
+    // 崩溃自愈：读取 .hw_probe 连续崩溃次数，达到 2 次则自动锁定软件避免反复闪退；
+    // 否则再给一次硬件机会并递增计数，硬件稳定后清零。
+    if (P.platform == LR_PSP && sWantHw) {
+        int probeFails = hw_probe_read(P.systemDir);
+        // 上次若崩在已修复的 bug（读档裸跑 / 回读未绑上下文），与硬件渲染本身无关，
+        // 不该被遗留探针锁死。只给一次干净机会（哨兵防无限闪退）：
+        // 若新版仍崩在同一处，则不再清零，正常计数锁软件。
+        if (probeFails >= 2 && crash_is_fixed_bug() && !fix_retry_used()) {
+            LOGI("PSP last crash was a fixed bug, grant one clean HW retry");
+            hw_probe_clear();
+            crash_clear();
+            fix_retry_mark();
+            probeFails = 0;
+        }
+        if (probeFails >= 2) {
+            LOGE("PSP HW crashed %d times, lock to software; pick 硬件 GLES in settings to retry", probeFails);
+        } else if (!hw_egl_create()) {
+            LOGE("PSP GLES unavailable, fallback to software rendering");
+        } else {
+            hw_probe_write(P.systemDir, probeFails + 1);
+        }
+    }
     const char* soName = core_so_name(P.platform);
 
     char libPath[768] = {0};
@@ -391,12 +1259,20 @@ bool psp_init(const char* romPath, const char* saveDir, const char* systemDir) {
         if (h) { LOGI("loaded %s from %s", soName, candidates[i]); break; }
         LOGI("dlopen %s failed: %s", candidates[i], dlerror());
     }
-    if (!h) { LOGE("cannot dlopen %s: %s", soName, dlerror()); return false; }
+    if (!h) {
+        LOGE("cannot dlopen %s: %s", soName, dlerror());
+        snprintf(P.lastError, sizeof(P.lastError),
+                 "核心库 %s 加载失败（设备架构不匹配或缺少系统库）", soName);
+        return false;
+    }
     C.h = h;
     load_sym(h);
 
     if (!C.init || !C.run || !C.load_game || !C.set_environment) {
-        LOGE("missing core functions"); psp_teardown(); return false;
+        LOGE("missing core functions");
+        psp_teardown();
+        snprintf(P.lastError, sizeof(P.lastError), "核心库 %s 缺少必要接口", soName);
+        return false;
     }
 
     C.set_environment(lr_environment);
@@ -410,6 +1286,7 @@ bool psp_init(const char* romPath, const char* saveDir, const char* systemDir) {
     // SET_PIXEL_FORMAT 会覆盖此值。
     P.pixelFormat = (P.platform == LR_NDS) ? 2 : 1;
 
+    STAGE("core:init");
     C.init();
     P.inited = true;
 
@@ -424,10 +1301,13 @@ bool psp_init(const char* romPath, const char* saveDir, const char* systemDir) {
     gi.data = NULL;
     gi.size = 0;
     gi.meta = NULL;
+    STAGE("core:load_game");
     if (!C.load_game(&gi)) {
         LOGE("retro_load_game failed for %s", P.romPath);
         C.deinit(); P.inited = false;
         dlclose(C.h); C.h = NULL;
+        snprintf(P.lastError, sizeof(P.lastError),
+                 "核心无法识别该游戏文件（格式不支持或文件不完整/损坏）");
         return false;
     }
 
@@ -440,6 +1320,7 @@ bool psp_init(const char* romPath, const char* saveDir, const char* systemDir) {
     P.vw = w; P.vh = h2;
     P.sampleRate = av.timing.sample_rate > 0 ? (int) av.timing.sample_rate
                    : (P.platform == LR_NDS ? 32768 : 44100);
+    STAGE("core:up");
     LOGI("core up: platform=%d %ux%u rate=%d", (int) P.platform, w, h2, P.sampleRate);
     return true;
 }
@@ -448,8 +1329,36 @@ void psp_deinit(void) { psp_teardown(); }
 
 void psp_run_frame(void) {
     if (!P.inited || !C.run) return;
+    if (g_framesAfterLoad < 100000) g_framesAfterLoad++;
+    // 硬件上下文不可用（eglMakeCurrent / context_reset 失败）时绝不裸跑 C.run()，
+    // 否则 PPSSPP 会在无 GL 上下文下调用 NULL 函数指针导致 sig=11 addr=0x0。
+    if (H.eglReady && H.hasCb && !hw_ensure()) return;
+    // v7.9 根因修复：libretro 规范要求前端在 retro_load_game 内（收到 SET_HW_RENDER 后）
+    // 同步调用 hw_render.context_reset()，使 Draw::OpenGLContext 先于 GPU_Init 建立。
+    // 本项目 nativeInit 在 UI 线程、EGL 上下文在渲染线程，导致首次 context_reset 晚于
+    // PSP_InitUpdate/InitGPU，GPUCommonHW::draw_ 长期为 NULL，第 13~42 帧
+    // CopyToOutput 解引用 draw_->SetScissorRect 崩 sig=11 addr=0x8（faultPC +0x927e1a）。
+    // 首次 hw_ensure 完成后 draw_ 已就绪，立即 C.reset() 让核心销毁旧 GPU 并以有效
+    // draw_ 重新执行 InitGPU，补齐 g_draw。仅对 PPSSPP 硬件直出执行一次。
+    if (P.platform == LR_PSP && H.direct && H.hwActive && !H.hwBootRebuilt && C.reset) {
+        H.hwBootRebuilt = true;
+        STAGE("hw:reset_after_context");
+        LOGI("PSP HW: context_reset done, rebuilding GPU with valid draw_ via C.reset()");
+        C.reset();
+    }
     if (P.phoneKeys != 0 && (psp_now_ms() - P.phoneKeysAt) > 1200) P.phoneKeys = 0;
+    STAGE("core:run");
+    snprintf(g_vdiag, sizeof(g_vdiag),
+             "ver=7.23 direct=%d vr=%lu hw=%d egl=%d cpu=%s fm=%s gles=%d",
+             H.direct ? 1 : 0, P.vrCalls, H.hwActive ? 1 : 0, H.eglReady ? 1 : 0,
+             PSP_CPU_CORE, PSP_FAST_MEMORY, H.glesMajor);
     C.run();
+    // 帧边界：核心已返回、GL 状态完全由我们掌控，此时才做离屏 FBO -> 窗口的 blit 与 eglSwapBuffers。
+    // 绝不在 video_refresh 回调栈内删除核心正在绑定的 FBO / 重入 context_reset。
+    if (H.direct && H.frameReady) {
+        H.frameReady = false;
+        hw_direct_present(P.vw, P.vh);
+    }
 }
 
 int psp_video_width(void) { return (int) P.vw; }
@@ -472,6 +1381,31 @@ int psp_read_frame_argb(jint* dst, jsize cap) {
     return n;
 }
 
+// v7.13：直出模式手机预览接口。把最近一次回读的 RGBA 窗口后缓冲转成 Android ARGB int[]，
+// 行序上下翻转（GL 原点在左下）。返回像素数；无新帧或缓冲不足返回 0。
+void psp_set_preview_want(int on) {
+    H.previewWant = on ? true : false;
+    if (!on) H.prevFresh = false;
+}
+int psp_read_preview_argb(jint* dst, jsize cap) {
+    if (!H.prevBuf || !H.prevFresh || !dst) return 0;
+    int w = H.prevW, h = H.prevH;
+    if (w <= 0 || h <= 0) return 0;
+    jsize n = (jsize) w * (jsize) h;
+    if (n > cap) return 0;
+    const uint8_t* src = (const uint8_t*) H.prevBuf;
+    for (int y = 0; y < h; y++) {
+        const uint8_t* row = src + (size_t) (h - 1 - y) * (size_t) w * 4;
+        jint* out = dst + (size_t) y * (size_t) w;
+        for (int x = 0; x < w; x++) {
+            uint8_t r = row[x * 4 + 0], g = row[x * 4 + 1], b = row[x * 4 + 2];
+            out[x] = (jint) (0xFF000000u | ((uint32_t) r << 16) | ((uint32_t) g << 8) | (uint32_t) b);
+        }
+    }
+    H.prevFresh = false;
+    return (int) n;
+}
+
 static int64_t psp_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -479,6 +1413,7 @@ static int64_t psp_now_ms(void) {
 }
 
 void psp_set_keys(uint32_t mask) { P.hwKeys = mask; }
+uint32_t psp_get_hw_keys(void) { return P.hwKeys; }
 void psp_set_phone_keys(uint32_t mask) { P.phoneKeys = mask; P.phoneKeysAt = psp_now_ms(); }
 void psp_clear_phone_keys(void) { P.phoneKeys = 0; }
 
@@ -503,7 +1438,15 @@ int psp_read_audio(jshort* out, jsize cap) {
 void psp_clear_audio(void) { P.audioAvail = 0; }
 
 bool psp_save_state(const char* path) {
+    // PSP 硬件直出（fb=0）绕过了 PPSSPP 自身的显示输出后端 DrawContext(draw_)，
+    // 而 libretro 的 retro_unserialize 读档路径会强制解引用 draw_->GetDataFormatSupport
+    // 导致 sig=11 addr=0x8（反汇编已证实，且崩溃在核心内部同步发生、前端无法插入
+    // context_reset 补救）。因此 PSP 禁用 libretro 即时存档，改用游戏原生记忆棒存档
+    // （Memory Stick，P.saveDir/PSP/SAVEDATA），既不崩也保留游戏进度。
+    // PS1 / NDS 核心无此问题，继续走下方 savestate 逻辑。
+    if (P.platform == LR_PSP) return false;
     if (!P.inited || !C.serialize || !C.serialize_size) return false;
+    if (H.eglReady && H.hasCb) hw_ensure();
     size_t sz = C.serialize_size();
     if (!sz) return false;
     void* buf = malloc(sz);
@@ -511,41 +1454,92 @@ bool psp_save_state(const char* path) {
     if (!C.serialize(buf, sz)) { free(buf); return false; }
     FILE* f = fopen(path, "wb");
     if (!f) { free(buf); return false; }
-    size_t w = fwrite(buf, 1, sz, f);
+    StateHeader hd;
+    memset(&hd, 0, sizeof(hd));
+    memcpy(hd.magic, STATE_HDR_MAGIC, 8);
+    hd.backend = H.direct ? 1 : 0;
+    hd.abi = (uint8_t) (sizeof(void*) * 8);
+    hd.payload = (uint32_t) sz;
+    size_t w1 = fwrite(&hd, 1, STATE_HDR_SIZE, f);
+    size_t w2 = fwrite(buf, 1, sz, f);
     fclose(f);
     free(buf);
-    return w == sz;
+    return w1 == STATE_HDR_SIZE && w2 == sz;
 }
 
 bool psp_load_state(const char* path) {
+    // 同上：PSP 禁用 libretro 即时读档，避免 retro_unserialize 内部 draw_ 空指针崩溃。
+    if (P.platform == LR_PSP) {
+        snprintf(P.lastError, sizeof(P.lastError),
+                 "PSP 请使用游戏内记忆棒存档（即时存档不可用）");
+        return false;
+    }
     if (!P.inited || !C.unserialize || !C.serialize_size) return false;
+    STAGE("state:load_hw");
+    if (H.eglReady && H.hasCb) hw_ensure();
     FILE* f = fopen(path, "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (sz <= 0) { fclose(f); return false; }
-    void* buf = malloc((size_t) sz);
+    if (sz <= STATE_HDR_SIZE) { fclose(f); return false; }
+    StateHeader hd;
+    if (fread(&hd, 1, STATE_HDR_SIZE, f) != STATE_HDR_SIZE
+        || memcmp(hd.magic, STATE_HDR_MAGIC, 8) != 0
+        || hd.backend != (H.direct ? 1 : 0)
+        || hd.abi != (uint8_t) (sizeof(void*) * 8)
+        || hd.payload == 0
+        || (long) hd.payload > sz - STATE_HDR_SIZE) {
+        fclose(f);
+        LOGE("PSP load state rejected: legacy/incompatible backend=%d abi=%d",
+             (int) hd.backend, (int) hd.abi);
+        return false;
+    }
+    size_t psz = hd.payload;
+    void* buf = malloc(psz);
     if (!buf) { fclose(f); return false; }
-    size_t r = fread(buf, 1, (size_t) sz, f);
+    size_t r = fread(buf, 1, psz, f);
     fclose(f);
-    if (r != (size_t) sz) { free(buf); return false; }
-    bool ok = C.unserialize(buf, (size_t) sz);
+    if (r != psz) { free(buf); return false; }
+    snprintf(g_lastStatePath, sizeof(g_lastStatePath), "%s", path);
+    g_framesAfterLoad = 0;
+    STAGE("state:unserialize");
+    bool ok = C.unserialize(buf, psz);
     free(buf);
-    if (!ok) return false;
-    // Drive one frame so coreState=CORE_NEXTFRAME (PPSSPP) returns to running.
-    if (C.run) C.run();
+    if (!ok) { g_lastStatePath[0] = 0; return false; }
+    // 关键修复：retro_unserialize 会销毁 PPSSPP 的 DrawContext(g_draw) 而硬件直出上下文下
+    // 可能未重建，导致下一次 C.run() 的 postshader SetScissorRect 解引用 NULL (addr=0x8)。
+    // 强制让核心重建 GL 资源（重入 context_reset），补回 g_draw。
+    if (H.direct && H.hwActive) {
+        H.hwActive = false;
+        hw_ensure();
+    }
+    g_framesAfterLoad = 0;
+    // 绝不能在此额外同步调用 C.run()：PPSSPP 的 retro_unserialize 已自带
+    // EmuThreadPause()/EmuThreadStart() 恢复运行态；强行补跑一帧会在未就绪状态下崩溃。
+    STAGE("state:loaded");
     return true;
 }
 
-void psp_reset(void) { if (P.inited && C.reset) C.reset(); }
+void psp_reset(void) {
+    if (!P.inited || !C.reset) return;
+    if (H.eglReady && H.hasCb) hw_ensure();
+    C.reset();
+}
+
+// 最近一次加载失败原因（成功时为 ""）
+const char* psp_last_error(void) { return P.lastError; }
 
 // Diagnostic snapshot for /api/emulator/status (helps debug blank frames).
 const char* psp_diag(void) {
-    static char buf[256];
+    static char buf[512];
     snprintf(buf, sizeof(buf),
-             "plat=%d inited=%d %ux%u pf=%d vr=%lu pitch=%u px=0x%08X",
+             "plat=%d inited=%d %ux%u pf=%d vr=%lu pitch=%u px=0x%08X hw=%d egl=%d direct=%d fbo=%dx%d win=%dx%d probe=%d wantHw=%d fixTried=%d gpu=[%s] stage=%s",
              (int) P.platform, P.inited ? 1 : 0, P.vw, P.vh, P.pixelFormat,
-             P.vrCalls, (unsigned) P.lastPitch, (unsigned) P.diagPixel);
+             P.vrCalls, (unsigned) P.lastPitch, (unsigned) P.diagPixel,
+             H.hwActive ? 1 : 0, H.eglReady ? 1 : 0,
+             H.direct ? 1 : 0, H.fboW, H.fboH, H.winW, H.winH,
+             hw_probe_read(P.systemDir), sWantHw, fix_retry_used() ? 1 : 0,
+             H.renderer, g_stage);
     return buf;
 }

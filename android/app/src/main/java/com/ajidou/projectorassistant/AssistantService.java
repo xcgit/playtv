@@ -19,6 +19,8 @@ public class AssistantService extends Service {
     private static final String CHANNEL_ID = "assistant_channel";
     private static final int NOTIF_ID = 1001;
     private static AssistantServer server;
+    private static FastUploadServer fastUpload;
+    private static WsUploadServer wsUpload;
 
     public static void queryState(Context context) {
         boolean running = server != null && server.isRunning();
@@ -66,7 +68,12 @@ public class AssistantService extends Service {
                 } catch (Exception ignore) {}
                 server = new AssistantServer(8899, this);
                 server.start();
-                Log.i(TAG, "HTTP server started on 8899");
+                fastUpload = new FastUploadServer(this);
+                fastUpload.start();
+                wsUpload = new WsUploadServer(this);
+                wsUpload.start();
+                Log.i(TAG, "HTTP server started on 8899, fast upload on " + FastUploadServer.PORT
+                        + ", ws upload on " + WsUploadServer.PORT);
             } catch (Exception e) {
                 Log.e(TAG, "Failed to start server", e);
             }
@@ -109,6 +116,14 @@ public class AssistantService extends Service {
 
     @Override
     public void onDestroy() {
+        if (wsUpload != null) {
+            wsUpload.stop();
+            wsUpload = null;
+        }
+        if (fastUpload != null) {
+            fastUpload.stop();
+            fastUpload = null;
+        }
         if (server != null) {
             server.stop();
             server = null;

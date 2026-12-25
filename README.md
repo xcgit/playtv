@@ -34,6 +34,9 @@
 - **按键震动反馈**（手机端，4 档）
 - **最近游玩** + 封面
 - **手机当手柄**：画面 MJPEG 推流到手机，手机虚拟按键投射到投影仪；投影仪端自动隐藏虚拟键
+- **按需手机预览**：仅在浏览器打开手机手柄页观看时才回读画面推流，无人观看零回读/零编码开销，游戏保持 60fps
+- **实体手柄映射反馈**：手机浏览器「🎯 映射」页实时显示实体手柄「实体键 → 模拟器键」并高亮对应键位，便于核对映射（仅打开该页时轮询）
+- **模拟器防息屏**（`FLAG_KEEP_SCREEN_ON`）
 - 遥控器支持：通过无障碍服务（`RemoteService`）实现按键映射
 
 ### 两套运行形态
@@ -47,14 +50,14 @@
 ```
 .
 ├── projector_assistant.py          # Python 版服务（FastAPI，端口 8899）
-├── 投影仪助手.apk                   # 预编译安装包（v5.0 / versionCode 41）
+├── 投影仪助手.apk                   # 预编译安装包（v7.23 / versionCode 84）
 └── android/                        # Android 工程
     ├── app/
     │   ├── build.gradle            # 构建配置（SDK 34，arm64-v8a / armeabi-v7a）
     │   └── src/main/
     │       ├── java/.../            # Java 源码（服务、UI、模拟器桥接）
     │       ├── cpp/                 # JNI 桥接（mGBA + libretro）
-    │       ├── jniLibs/arm64-v8a/   # 预编译核心：libretro / libpsxcore / libndscore
+    │       ├── jniLibs/arm64-v8a/、armeabi-v7a/  # 预编译核心：libretro / libpsxcore / libndscore / libprojemu
     │       ├── assets/index.html    # 浏览器端 Web UI
     │       └── assets/ppsspp/PPSSPP/# PPSSPP 运行时资源（字体/中文/配置）
     ├── third_party/mgba/            # mGBA 核心源码（参与编译）
@@ -160,9 +163,12 @@ python projector_assistant.py
 - **PSP 继续游戏后按键失效 / 时间冻结**：v5.0 已修复（读档后补帧 + 修正 onPause/onResume）。
 - **NDS 白屏 / 缺 X、Y**：v5.0 已修复（禁用 melonDS JIT、格式自动识别、按键按平台适配）。
 - **画面不清晰**：工具条切换「清晰像素」，或调高帧率、关闭 CRT/颗粒效果。
+- **PSP 启动后闪退（`sig=11 addr=0x8 stage=core:run`）**：v7.23 已修复（`ppsspp_skip_buffer_effects` 恒 disabled）。
+- **手机预览画面帧率偏低**：手机预览仅在看流时按需推流（JPEG），投影仪本机游戏仍保持 60fps；不观看时不会占用资源。
 
 ---
 
 ## 版本
 
+- **v7.23**（versionCode 84）：修复 PSP 直出模式 `sig=11 addr=0x8` 崩溃；直出模式按需手机预览（native 回读 + JPEG 推流，无观看零开销）；模拟器防息屏；3D 质感手机手柄按键、竖屏 L/R 与十字键/右侧四键对齐；新增独立「实体手柄映射反馈」页（`/api/emulator/status` 新增 `hwkeys` / `hwlast` / `hwlastBit`）；补充 `armeabi-v7a` 预编译核心。
 - **v5.0**（versionCode 41）：GBA/PSP/PS1/NDS 多平台、网页文件传输与遥控器、清晰度/CRT/旋转/震动/60fps、按平台自动适配按键。

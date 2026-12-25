@@ -2,7 +2,7 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#F4F5FA"
+    android:background="#0E111C"
     android:fillViewport="true">
 
     <LinearLayout
@@ -17,14 +17,14 @@
             android:text="📽️ 投影仪助手"
             android:textSize="24sp"
             android:textStyle="bold"
-            android:textColor="#1F2430" />
+            android:textColor="#F3F4FA" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="装在本机，用手机管理软件与文件"
             android:textSize="13sp"
-            android:textColor="#8B93A7"
+            android:textColor="#9AA3BA"
             android:layout_marginTop="4dp" />
 
         <LinearLayout
@@ -34,14 +34,14 @@
             android:background="@drawable/card_bg"
             android:padding="18dp"
             android:layout_marginTop="20dp"
-            android:elevation="2dp">
+            android:elevation="0dp">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="服务状态"
                 android:textSize="13sp"
-                android:textColor="#8B93A7" />
+                android:textColor="#9AA3BA" />
 
             <TextView
                 android:id="@+id/tvStatus"
@@ -58,7 +58,7 @@
                 android:layout_height="wrap_content"
                 android:text="手机访问地址（同一 WiFi）"
                 android:textSize="13sp"
-                android:textColor="#8B93A7"
+                android:textColor="#9AA3BA"
                 android:layout_marginTop="16dp" />
 
             <TextView
@@ -68,7 +68,7 @@
                 android:text="http://—:8899"
                 android:textSize="18sp"
                 android:textStyle="bold"
-                android:textColor="#4F46E5"
+                android:textColor="#818CF8"
                 android:layout_marginTop="2dp"
                 android:textIsSelectable="true" />
 
@@ -93,7 +93,7 @@
                 android:layout_height="wrap_content"
                 android:text="用手机相机扫一扫即可打开"
                 android:textSize="12sp"
-                android:textColor="#8B93A7"
+                android:textColor="#9AA3BA"
                 android:layout_gravity="center_horizontal"
                 android:layout_marginTop="6dp" />
         </LinearLayout>
@@ -106,7 +106,7 @@
             android:background="@drawable/card_bg"
             android:padding="18dp"
             android:layout_marginTop="18dp"
-            android:elevation="2dp">
+            android:elevation="0dp">
 
             <TextView
                 android:layout_width="wrap_content"
@@ -114,14 +114,14 @@
                 android:text="🎮 我的游戏"
                 android:textSize="17sp"
                 android:textStyle="bold"
-                android:textColor="#1F2430" />
+                android:textColor="#F3F4FA" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="点游戏直接用投影仪玩，聚焦有边框 · 支持遥控器"
                 android:textSize="12sp"
-                android:textColor="#8B93A7"
+                android:textColor="#9AA3BA"
                 android:layout_marginTop="2dp" />
 
             <HorizontalScrollView
@@ -168,7 +168,7 @@
             android:layout_height="wrap_content"
             android:text="首次使用请允许「安装未知应用」与通知权限。"
             android:textSize="12sp"
-            android:textColor="#8B93A7"
+            android:textColor="#9AA3BA"
             android:layout_marginTop="14dp"
             android:lineSpacingExtra="4dp" />
     </LinearLayout>

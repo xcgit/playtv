@@ -6,6 +6,8 @@
 #include <string.h>
 #include <time.h>
 #include <android/log.h>
+#include <android/native_window.h>
+#include <android/native_window_jni.h>
 
 #include <mgba/core/core.h>
 #include <mgba/core/interface.h>
@@ -31,18 +33,32 @@ extern int psp_video_width(void);
 extern int psp_video_height(void);
 extern bool psp_has_video(void);
 extern int psp_read_frame_argb(jint* dst, jsize cap);
+extern int psp_read_preview_argb(jint* dst, jsize cap);
+extern void psp_set_preview_want(int on);
 extern void psp_set_keys(uint32_t mask);
+extern uint32_t psp_get_hw_keys(void);
 extern void psp_set_phone_keys(uint32_t mask);
 extern void psp_clear_phone_keys(void);
 extern void psp_set_touch(int x, int y, bool pressed);
 extern int psp_sample_rate(void);
 extern int psp_read_audio(jshort* out, jsize cap);
 extern const char* psp_diag(void);
+extern const char* psp_last_error(void);
+extern const char* psp_crash_report(void);
+extern void psp_set_perf_mode(int mode);
+extern int psp_get_perf_mode(void);
+extern void psp_set_hw_render(int on);
+extern int psp_get_hw_render(void);
+extern const char* psp_hw_renderer(void);
+extern void psp_attach_window(void* nativeWindow);
+extern void psp_detach_window(void);
+extern bool psp_is_direct_active(void);
 extern void psp_clear_audio(void);
 extern bool psp_save_state(const char* path);
 extern bool psp_load_state(const char* path);
 extern void psp_reset(void);
 static bool sIsPsp = false;
+static bool sLastWasPsp = false;
 static char sSystemDir[512] = {0};
 static char sSaveDir[512] = {0};
 static char sLibDir[512] = {0};
@@ -183,10 +199,12 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeInit(JNIEnv* env, jobject thiz
         jstring jRomPath, jstring jSavePath) {
     teardown();
     sIsPsp = false;
+    sLastWasPsp = false;
 
     const char* romPathRaw = (*env)->GetStringUTFChars(env, jRomPath, NULL);
     bool psp = isPspRom(romPathRaw);
     if (psp) {
+        sLastWasPsp = true;
         // PPSSPP needs a writable system dir (assets copied there by Java) and a
         // save dir for memstick/savestate. savePath's parent is a good save dir.
         char saveDir[512] = {0};
@@ -343,6 +361,13 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeSetKeys(JNIEnv* env, jobject t
     if (g.core) g.core->setKeys(g.core, g.hwKeys | g.phoneKeys);
 }
 
+// 实体手柄按键回显：返回物理按键 mask（手机手柄之外的一路，用于浏览器核对映射）
+JNIEXPORT jint JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativeGetHwKeys(JNIEnv* env, jobject thiz) {
+    if (sIsPsp) return (jint) psp_get_hw_keys();
+    return (jint) g.hwKeys;
+}
+
 // 手机手柄：设置手机按键 mask（与物理按键独立，两路 OR 合并）
 JNIEXPORT void JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeSetPhoneKeys(JNIEnv* env, jobject thiz, jint mask) {
@@ -394,6 +419,78 @@ JNIEXPORT jstring JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeDiag(JNIEnv* env, jobject thiz) {
     const char* d = sIsPsp ? psp_diag() : "gba-core";
     return (*env)->NewStringUTF(env, d);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativeSetPerfMode(JNIEnv* env, jobject thiz, jint mode) {
+    psp_set_perf_mode((int) mode);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativeGetPerfMode(JNIEnv* env, jobject thiz) {
+    return psp_get_perf_mode();
+}
+
+JNIEXPORT void JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativeSetHwRender(JNIEnv* env, jobject thiz, jint on) {
+    psp_set_hw_render((int) on);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativeGetHwRender(JNIEnv* env, jobject thiz) {
+    return psp_get_hw_render();
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativeHwRenderer(JNIEnv* env, jobject thiz) {
+    return (*env)->NewStringUTF(env, psp_hw_renderer());
+}
+
+// GPU 直出：把 SurfaceView 的 Surface 转成 ANativeWindow 交给 PSP EGL 桥接。
+// 注意 ANativeWindow_fromSurface 会 acquire 一个引用，需由 psp_detach_window 时 release。
+JNIEXPORT void JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativeAttachSurface(JNIEnv* env, jobject thiz, jobject surface) {
+    if (!surface) { psp_detach_window(); return; }
+    ANativeWindow* win = ANativeWindow_fromSurface(env, surface);
+    LOGI("nativeAttachSurface: win=%p", (void*) win);
+    psp_attach_window((void*) win);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativeDetachSurface(JNIEnv* env, jobject thiz) {
+    psp_detach_window();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativeReadPreviewArgb(JNIEnv* env, jobject thiz, jintArray out) {
+    jsize cap = (*env)->GetArrayLength(env, out);
+    jint* dst = (*env)->GetIntArrayElements(env, out, NULL);
+    if (!dst) return 0;
+    int n = psp_read_preview_argb(dst, cap);
+    (*env)->ReleaseIntArrayElements(env, out, dst, 0);
+    return n;
+}
+
+JNIEXPORT void JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativeSetPreviewWant(JNIEnv* env, jobject thiz, jboolean on) {
+    psp_set_preview_want(on ? 1 : 0);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativeIsDirectActive(JNIEnv* env, jobject thiz) {
+    return psp_is_direct_active() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativeCrashReport(JNIEnv* env, jobject thiz) {
+    return (*env)->NewStringUTF(env, psp_crash_report());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativeLastError(JNIEnv* env, jobject thiz) {
+    // PSP/PS1/NDS：成功时返回空串；失败时返回具体原因（如核心库架构不匹配）
+    if (sLastWasPsp) return (*env)->NewStringUTF(env, psp_last_error());
+    return (*env)->NewStringUTF(env, "GBA 核心无法识别该 ROM（格式不支持或文件损坏）");
 }
 
 JNIEXPORT jint JNICALL

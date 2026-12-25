@@ -57,4 +57,4 @@ target_include_directories(projemu PRIVATE
         "${MGBA_DIR}/src"
         "${CMAKE_CURRENT_BINARY_DIR}/mgba/include"
         "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(projemu mgba android log dl)
+target_link_libraries(projemu mgba android log dl EGL GLESv2)

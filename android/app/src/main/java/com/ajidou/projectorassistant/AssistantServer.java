@@ -231,6 +231,19 @@ public class AssistantServer extends NanoHTTPD {
             if (uri.equals("/api/emulator/sharp") && method == Method.GET) {
                 return json("{\"sharp\":" + EmuRenderer.getSharpGlobal() + "}");
             }
+            if (uri.equals("/api/emulator/perf") && method == Method.POST) {
+                return handlePerf(session);
+            }
+            if (uri.equals("/api/emulator/perf") && method == Method.GET) {
+                return json("{\"perf\":" + MgbaCore.nativeGetPerfMode() + "}");
+            }
+            if (uri.equals("/api/emulator/hw") && method == Method.POST) {
+                return handleHwRender(session);
+            }
+            if (uri.equals("/api/emulator/hw") && method == Method.GET) {
+                return json("{\"hw\":" + MgbaCore.nativeGetHwRender()
+                        + ",\"renderer\":" + quote(MgbaCore.nativeHwRenderer()) + "}");
+            }
             if (uri.equals("/api/emulator/filter") && method == Method.POST) {
                 return handleFilter(session);
             }
@@ -266,6 +279,9 @@ public class AssistantServer extends NanoHTTPD {
             }
             if (uri.startsWith("/api/games/") && method == Method.DELETE) {
                 return handleDeleteGame(uri);
+            }
+            if (uri.startsWith("/api/game-saves/") && method == Method.DELETE) {
+                return handleDeleteGameSaves(uri);
             }
             if (uri.equals("/api/browse") && method == Method.GET) {
                 String path = session.getParms().get("path");
@@ -320,7 +336,9 @@ public class AssistantServer extends NanoHTTPD {
         try {
             InputStream in = context.getAssets().open("index.html");
             String html = readAll(in);
-            return newFixedLengthResponse(Response.Status.OK, "text/html; charset=UTF-8", html);
+            Response resp = newFixedLengthResponse(Response.Status.OK, "text/html; charset=UTF-8", html);
+            resp.addHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+            return resp;
         } catch (Exception e) {
             return newFixedLengthResponse(Response.Status.OK, "text/html; charset=UTF-8",
                     "<h1>投影仪助手</h1><p>页面加载失败</p>");
@@ -433,7 +451,11 @@ public class AssistantServer extends NanoHTTPD {
         }
     }
 
-    /** 分块上传：按 offset 随机写入，single chunk 失败只重传该块，避免大文件长连接中断 */
+    /** 同一文件的分块可能并发到达，seek+write 需按文件加锁避免串位（FastUploadServer 共用） */
+    public static final java.util.concurrent.ConcurrentHashMap<String, Object> uploadLocks =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 分块上传：流式直写、仅首块截断、支持并发分块，避免每块全量进内存与反复改文件元数据 */
     private Response handleUploadChunk(IHTTPSession session) {
         RandomAccessFile raf = null;
         try {
@@ -448,6 +470,7 @@ public class AssistantServer extends NanoHTTPD {
             long offset = -1;
             boolean first = false;
             try { offset = Long.parseLong(session.getParms().get("offset")); } catch (Exception ignore) {}
+            if (offset < 0) offset = 0;
             String firstStr = session.getParms().get("first");
             first = "1".equals(firstStr) || offset == 0;
 
@@ -460,29 +483,28 @@ public class AssistantServer extends NanoHTTPD {
                 }
             }
             InputStream in = session.getInputStream();
-            byte[] buf = new byte[16384];
-            long got = 0;
-            ByteArrayOutputStream chunk = new ByteArrayOutputStream();
-            if (contentLength > 0) {
-                while (got < contentLength) {
-                    int want = (int) Math.min(buf.length, contentLength - got);
-                    int len = in.read(buf, 0, want);
-                    if (len < 0) break;
-                    chunk.write(buf, 0, len);
-                    got += len;
+            byte[] buf = new byte[65536];
+            Object lock = uploadLocks.computeIfAbsent(target.getAbsolutePath(), k -> new Object());
+            long got;
+            synchronized (lock) {
+                raf = new RandomAccessFile(target, "rw");
+                if (first) raf.setLength(0); // 仅首块清空旧文件，避免每块都改文件长度元数据
+                raf.seek(offset);
+                got = 0;
+                if (contentLength > 0) {
+                    while (got < contentLength) {
+                        int want = (int) Math.min(buf.length, contentLength - got);
+                        int len = in.read(buf, 0, want);
+                        if (len < 0) break;
+                        raf.write(buf, 0, len);
+                        got += len;
+                    }
+                } else {
+                    int len;
+                    while ((len = in.read(buf)) > 0) { raf.write(buf, 0, len); got += len; }
                 }
-            } else {
-                int len;
-                while ((len = in.read(buf)) > 0) { chunk.write(buf, 0, len); got += len; }
             }
-            byte[] data = chunk.toByteArray();
-            chunk.close();
-
-            raf = new RandomAccessFile(target, "rw");
-            raf.seek(offset);
-            raf.write(data);
-            raf.setLength(offset + data.length); // 首块/重试时截断掉旧数据
-            return json("{\"ok\":true,\"offset\":" + offset + ",\"got\":" + data.length + "}");
+            return json("{\"ok\":true,\"offset\":" + offset + ",\"got\":" + got + "}");
         } catch (Exception e) {
             Log.e(TAG, "upload-chunk error", e);
             return json("{\"ok\":false,\"msg\":" + quote(e.getMessage() == null ? "error" : e.getMessage()) + "}");
@@ -586,11 +608,7 @@ public class AssistantServer extends NanoHTTPD {
                     240, 160, android.graphics.Bitmap.Config.ARGB_8888);
             bmp.eraseColor(0xFF000000);
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            android.graphics.Bitmap.CompressFormat fmt =
-                    (android.os.Build.VERSION.SDK_INT >= 30)
-                            ? android.graphics.Bitmap.CompressFormat.WEBP_LOSSLESS
-                            : android.graphics.Bitmap.CompressFormat.WEBP;
-            bmp.compress(fmt, 100, bos);
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, bos);
             bmp.recycle();
             blackJpeg = bos.toByteArray();
             return blackJpeg;
@@ -604,13 +622,13 @@ public class AssistantServer extends NanoHTTPD {
         FrameCache.noteFrameRequest();
         byte[] png = FrameCache.getLatestJpeg();
         if (png != null && png.length > 0 && FrameCache.isRunning()) {
-            Response r = newFixedLengthResponse(Response.Status.OK, "image/webp",
+            Response r = newFixedLengthResponse(Response.Status.OK, "image/jpeg",
                     new ByteArrayInputStream(png), png.length);
             r.addHeader("Cache-Control", "no-store, no-cache, must-revalidate");
             return r;
         }
         byte[] black = blackPlaceholder();
-        Response r = newFixedLengthResponse(Response.Status.OK, "image/webp",
+        Response r = newFixedLengthResponse(Response.Status.OK, "image/jpeg",
                 new ByteArrayInputStream(black), black.length);
         r.addHeader("Cache-Control", "no-store, no-cache, must-revalidate");
         return r;
@@ -628,7 +646,7 @@ public class AssistantServer extends NanoHTTPD {
     /** 持续产出 --FRAME multipart 块的输入流：有新帧就推新帧，无帧推黑图占位保持连接。 */
     private static final class MjpegStream extends InputStream {
         private static final byte[] BOUNDARY =
-                "--FRAME\r\nContent-Type: image/webp\r\nContent-Length: ".getBytes(StandardCharsets.US_ASCII);
+                "--FRAME\r\nContent-Type: image/jpeg\r\nContent-Length: ".getBytes(StandardCharsets.US_ASCII);
         private static final byte[] HEAD_END = "\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
         private static final byte[] FRAME_END = "\r\n".getBytes(StandardCharsets.US_ASCII);
 
@@ -705,11 +723,7 @@ public class AssistantServer extends NanoHTTPD {
                         8, 8, android.graphics.Bitmap.Config.ARGB_8888);
                 bmp.eraseColor(0xFF000000);
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                android.graphics.Bitmap.CompressFormat fmt =
-                        (Build.VERSION.SDK_INT >= 30)
-                                ? android.graphics.Bitmap.CompressFormat.WEBP_LOSSLESS
-                                : android.graphics.Bitmap.CompressFormat.WEBP;
-                bmp.compress(fmt, 100, bos);
+                bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, bos);
                 bmp.recycle();
                 return bos.toByteArray();
             } catch (Throwable t) {
@@ -945,6 +959,7 @@ public class AssistantServer extends NanoHTTPD {
             String clear = session.getParms().get("clear");
             if (clear != null && !"0".equals(clear)) {
                 MgbaCore.nativeClearPhoneKeys();
+                EmuRenderer.reportPhoneKeys(0);
                 return json("{\"ok\":true,\"keys\":0}");
             }
             String ks = session.getParms().get("keys");
@@ -953,6 +968,7 @@ public class AssistantServer extends NanoHTTPD {
                 try { mask = Integer.parseInt(ks.trim()); } catch (NumberFormatException ignore) {}
                 if (mask < 0) mask = 0;
                 MgbaCore.nativeSetPhoneKeys(mask);
+                EmuRenderer.reportPhoneKeys(mask);
             }
             // NDS 触摸：tx/ty 归一化 0..255，tp=1 按下 / 0 松开
             String tsx = session.getParms().get("tx");
@@ -1016,6 +1032,50 @@ public class AssistantServer extends NanoHTTPD {
         } catch (Exception e) {
             Log.e(TAG, "fps error", e);
             return json("{\"ok\":false,\"msg\":\"fps error\"}");
+        }
+    }
+
+    /** 手机端设置 PSP 性能档：POST /api/emulator/perf?value=0|1|2（0流畅 1均衡 2画质） */
+    private Response handlePerf(IHTTPSession session) {
+        try {
+            String vs = session.getParms().get("value");
+            if (vs == null) {
+                return json("{\"ok\":false,\"perf\":" + MgbaCore.nativeGetPerfMode() + ",\"msg\":\"缺少 value\"}");
+            }
+            int v;
+            try { v = Integer.parseInt(vs.trim()); }
+            catch (NumberFormatException e) { return json("{\"ok\":false,\"msg\":\"无效数值\"}"); }
+            if (v < 0) v = 0;
+            if (v > 2) v = 2;
+            MgbaCore.nativeSetPerfMode(v);
+            try {
+                android.content.SharedPreferences sp = context.getSharedPreferences("emu", android.content.Context.MODE_PRIVATE);
+                sp.edit().putInt("pspPerf", v).apply();
+            } catch (Exception ignore) {}
+            return json("{\"ok\":true,\"perf\":" + v + ",\"msg\":\"下次进入 PSP 游戏生效\"}");
+        } catch (Exception e) {
+            Log.e(TAG, "perf error", e);
+            return json("{\"ok\":false,\"msg\":\"perf error\"}");
+        }
+    }
+
+    /** 手机端设置 PSP 渲染后端：POST /api/emulator/hw?value=0|1（1=GLES硬件 0=软件兼容） */
+    private Response handleHwRender(IHTTPSession session) {
+        try {
+            String vs = session.getParms().get("value");
+            if (vs == null) {
+                return json("{\"ok\":false,\"hw\":" + MgbaCore.nativeGetHwRender() + ",\"msg\":\"缺少 value\"}");
+            }
+            int v = Integer.parseInt(vs.trim());
+            MgbaCore.nativeSetHwRender(v);
+            try {
+                android.content.SharedPreferences sp = context.getSharedPreferences("emu", android.content.Context.MODE_PRIVATE);
+                sp.edit().putBoolean("pspHw", v != 0).apply();
+            } catch (Exception ignore) {}
+            return json("{\"ok\":true,\"hw\":" + v + ",\"msg\":\"下次进入 PSP 游戏生效\"}");
+        } catch (Exception e) {
+            Log.e(TAG, "hw error", e);
+            return json("{\"ok\":false,\"msg\":\"hw error\"}");
         }
     }
 
@@ -1255,12 +1315,62 @@ public class AssistantServer extends NanoHTTPD {
         boolean installed = isMyBoyInstalled();
         String diag;
         try { diag = MgbaCore.nativeDiag(); } catch (Throwable t) { diag = "n/a"; }
+        try { diag = diag + " " + EmuRenderer.getPreviewDiag(); } catch (Throwable ignore) {}
         String plat = context.getSharedPreferences("emu", 0).getString("curPlatform", "gba");
+        String abi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
+                ? Build.SUPPORTED_ABIS[0] : "unknown";
+        String lastErr;
+        try { lastErr = MgbaCore.nativeLastError(); } catch (Throwable t) { lastErr = ""; }
+        String crash = "";
+        try {
+            File cf = new File(context.getExternalFilesDir(null), "ppsspp/.psp_crash.log");
+            if (cf.isFile()) {
+                byte[] b = new byte[(int) Math.min(cf.length(), 4096)];
+                java.io.FileInputStream fis = new java.io.FileInputStream(cf);
+                int n = fis.read(b);
+                fis.close();
+                if (n > 0) crash = new String(b, 0, n, "UTF-8").trim();
+            }
+        } catch (Throwable ignored) {}
+        String corelog = "";
+        try {
+            File lf = new File(context.getExternalFilesDir(null), "ppsspp/.psp_core.log");
+            if (lf.isFile() && lf.length() > 0) {
+                long len = lf.length();
+                int cap = 1600;
+                byte[] b = new byte[(int) Math.min(len, cap)];
+                java.io.FileInputStream fis = new java.io.FileInputStream(lf);
+                if (len > cap) fis.skip(len - cap);
+                int n = fis.read(b);
+                fis.close();
+                if (n > 0) corelog = new String(b, 0, n, "UTF-8").trim();
+            }
+        } catch (Throwable ignored) {}
+        int hwKeys = 0;
+        try { hwKeys = MgbaCore.nativeGetHwKeys(); } catch (Throwable ignore) {}
+        String hwLast = "";
+        int hwLastBit = 0;
+        try {
+            long hwAt = EmulatorActivity.getHwLastAt();
+            if (hwAt > 0 && System.currentTimeMillis() - hwAt < 5000) {
+                hwLast = EmulatorActivity.getHwLast();
+                hwLastBit = EmulatorActivity.getHwLastBit();
+            }
+        } catch (Throwable ignore) {}
         return "{\"installed\":" + installed
                 + ",\"package\":" + quote(MYBOY_PKG)
                 + ",\"romDir\":" + quote(romDir.getAbsolutePath())
                 + ",\"platform\":" + quote(plat)
-                + ",\"diag\":" + quote(diag) + "}";
+                + ",\"abi\":" + quote(abi)
+                + ",\"lastError\":" + quote(lastErr)
+                + ",\"diag\":" + quote(diag)
+                + ",\"fps\":" + EmuRenderer.getActualFps()
+                + ",\"keys\":" + EmuRenderer.getLastPhoneKeys()
+                + ",\"hwkeys\":" + hwKeys
+                + ",\"hwlast\":" + quote(hwLast)
+                + ",\"hwlastBit\":" + hwLastBit
+                + ",\"crash\":" + quote(crash)
+                + ",\"corelog\":" + quote(corelog) + "}";
     }
 
     /** 检测已连接的蓝牙/USB 手柄（InputDevice 方式） */
@@ -1305,6 +1415,34 @@ public class AssistantServer extends NanoHTTPD {
             return json("{\"ok\":false,\"msg\":\"删除失败\"}");
         } catch (Exception e) {
             return json("{\"ok\":false,\"msg\":\"删除失败\"}");
+        }
+    }
+
+    /** 删除指定游戏的所有存档（3 个手动槽 + 自动存档 + 隔离的 .bad），不影响 ROM 本身 */
+    private Response handleDeleteGameSaves(String uri) {
+        try {
+            String name = safeName(URLDecoder.decode(uri.substring("/api/game-saves/".length()), "UTF-8"));
+            int dot = name.lastIndexOf('.');
+            String base = dot > 0 ? name.substring(0, dot) : name;
+            if (base.isEmpty()) return json("{\"ok\":false,\"msg\":\"无效游戏名\"}");
+            File dir = stateDir();
+            File[] files = dir.listFiles();
+            int count = 0;
+            if (files != null) {
+                for (File f : files) {
+                    if (!f.isFile()) continue;
+                    String fn = f.getName();
+                    // 匹配 {base}_s1.ss / _s2.ss / _s3.ss / _auto.ss 及其 .bad 隔离副本
+                    if ((fn.startsWith(base + "_s") && fn.endsWith(".ss"))
+                        || fn.startsWith(base + "_auto.ss")) {
+                        if (f.delete()) count++;
+                    }
+                }
+            }
+            return json("{\"ok\":true,\"count\":" + count + "}");
+        } catch (Exception e) {
+            Log.e(TAG, "delete game saves error", e);
+            return json("{\"ok\":false,\"msg\":\"删除存档失败\"}");
         }
     }
 

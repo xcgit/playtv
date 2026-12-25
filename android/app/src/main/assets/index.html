@@ -165,6 +165,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
 .cart-name{color:#e8ebf5;font-size:12px;font-weight:700;text-align:center;margin-top:9px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cart-meta{color:#8890a8;font-size:10px;text-align:center;margin-top:2px}
 .cart-item .cart-del{position:absolute;top:5px;right:5px;z-index:3;width:22px;height:22px;border-radius:50%;background:rgba(10,12,20,.72);color:#fff;border:none;font-size:13px;line-height:22px;text-align:center;cursor:pointer;opacity:.85;transition:.15s}
+.cart-item .cart-saves{position:absolute;top:5px;left:5px;z-index:3;width:22px;height:22px;border-radius:50%;background:rgba(10,12,20,.72);color:#fbbf24;border:none;font-size:12px;line-height:22px;text-align:center;cursor:pointer;opacity:.85;transition:.15s}
+.cart-item .cart-del:hover,.cart-item .cart-saves:hover{opacity:1;transform:scale(1.12)}
 .pad-entry{background:linear-gradient(135deg,#4F46E5,#7C3AED);border-radius:16px;padding:16px;margin:14px 16px;color:#fff;cursor:pointer;box-shadow:0 6px 18px rgba(79,70,229,.3)}
 .pad-entry:active{transform:scale(.98)}
 .pad-entry .pe-top{display:flex;align-items:center;gap:12px}
@@ -225,23 +227,25 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
 .slot-row .slot-btn.dim{background:#C7C9D4}
 .slot-empty{text-align:center;color:#9A9CA8;font-size:12px;padding:6px}
 .speed-cancel{margin-top:14px;width:100%;border:none;border-radius:10px;padding:11px;font-size:14px;font-weight:700;color:#6B6E7D;background:#F0F1F5;cursor:pointer}
-/* 立体按键 */
-.key-shoulder{width:92px;height:38px;border-radius:11px;background:linear-gradient(180deg,#5b5e69,#31343d);box-shadow:0 5px 9px rgba(0,0,0,.35),inset 0 2px 2px rgba(255,255,255,.22),inset 0 -3px 6px rgba(0,0,0,.45);color:#e2e4ec;font-weight:800;font-size:14px;display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:none;transition:transform .04s,filter .04s,box-shadow .04s}
-.key-shoulder.pressed{transform:translateY(3px) scale(.97);filter:brightness(1.35);background:linear-gradient(180deg,#8b7cf0,#5b46c7);box-shadow:0 0 16px rgba(124,58,237,.75),inset 0 2px 4px rgba(255,255,255,.4)}
-.key-round{width:62px;height:62px;border-radius:50%;background:radial-gradient(circle at 34% 28%,#6e717d,#3b3e48 58%,#24262e);box-shadow:0 6px 12px rgba(0,0,0,.42),inset 0 2px 3px rgba(255,255,255,.28),inset 0 -4px 8px rgba(0,0,0,.55);color:#dfe1e9;font-weight:800;font-size:22px;display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:none;transition:transform .04s,filter .04s,box-shadow .04s}
-.key-round.pressed{transform:translateY(3px) scale(.94);background:radial-gradient(circle at 34% 28%,#9d8ff7,#5b46c7);color:#fff;box-shadow:0 0 22px rgba(124,58,237,.9),inset 0 2px 5px rgba(255,255,255,.45)}
-.key-pill{width:26px;height:26px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#60636e,#2f323b);box-shadow:0 3px 6px rgba(0,0,0,.4),inset 0 1px 2px rgba(255,255,255,.25);cursor:pointer;touch-action:none;transition:transform .04s,filter .04s,box-shadow .04s}
-.key-pill.pressed{transform:translateY(2px) scale(.9);filter:brightness(1.5);box-shadow:0 0 12px rgba(124,58,237,.8)}
+/* 立体按键（3D 质感：高光/倒角/厚度阴影/按压下沉） */
+.key-shoulder{position:relative;overflow:hidden;width:92px;height:38px;border-radius:12px;background:linear-gradient(180deg,#9aa0b1 0%,#666b7b 16%,#454a57 48%,#2b2e38 80%,#20232b 100%);box-shadow:0 8px 13px rgba(0,0,0,.48),0 3px 0 rgba(0,0,0,.4),inset 0 2px 2px rgba(255,255,255,.38),inset 0 -5px 8px rgba(0,0,0,.6),inset 0 0 0 1px rgba(255,255,255,.09);text-shadow:0 1px 2px rgba(0,0,0,.65);color:#eef0f7;font-weight:800;font-size:14px;display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:none;transition:transform .05s,filter .05s,box-shadow .05s}
+.key-shoulder::before{content:"";position:absolute;left:7%;right:7%;top:7%;height:30%;border-radius:9px;background:linear-gradient(180deg,rgba(255,255,255,.34),rgba(255,255,255,0));pointer-events:none}
+.key-shoulder.pressed{transform:translateY(4px) scale(.97);filter:brightness(1.35);background:linear-gradient(180deg,#a99cff,#6b54e0 55%,#4b36b8 100%);box-shadow:0 2px 5px rgba(0,0,0,.4),0 0 18px rgba(124,58,237,.85),inset 0 3px 6px rgba(0,0,0,.3),inset 0 1px 2px rgba(255,255,255,.4)}
+.key-round{position:relative;width:62px;height:62px;border-radius:50%;background:radial-gradient(circle at 33% 24%,#9297a6 0%,#585d6d 30%,#383c47 62%,#1e2027 100%);box-shadow:0 9px 16px rgba(0,0,0,.5),0 3px 3px rgba(0,0,0,.45),inset 0 3px 4px rgba(255,255,255,.38),inset 0 -7px 11px rgba(0,0,0,.62),inset 0 0 0 2px rgba(255,255,255,.08);text-shadow:0 2px 3px rgba(0,0,0,.6);color:#eef0f7;font-weight:800;font-size:22px;display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:none;transition:transform .05s,filter .05s,box-shadow .05s}
+.key-round::after{content:"";position:absolute;left:17%;top:9%;width:60%;height:36%;border-radius:50%;background:radial-gradient(ellipse at 50% 30%,rgba(255,255,255,.55),rgba(255,255,255,.1) 55%,rgba(255,255,255,0) 78%);pointer-events:none}
+.key-round.pressed{transform:translateY(4px) scale(.93);filter:brightness(1.2);background:radial-gradient(circle at 33% 24%,#c3b8ff 0%,#7f68ea 35%,#553fc9 70%,#36268f 100%);color:#fff;box-shadow:0 2px 5px rgba(0,0,0,.45),0 0 24px rgba(124,58,237,.95),inset 0 4px 8px rgba(0,0,0,.32),inset 0 1px 3px rgba(255,255,255,.4)}
+.key-pill{width:26px;height:26px;border-radius:50%;background:radial-gradient(circle at 35% 28%,#7f8494,#3b3f4b 55%,#1d1f26);box-shadow:0 4px 7px rgba(0,0,0,.45),inset 0 2px 2px rgba(255,255,255,.34),inset 0 -3px 5px rgba(0,0,0,.55);cursor:pointer;touch-action:none;transition:transform .05s,filter .05s,box-shadow .05s}
+.key-pill.pressed{transform:translateY(2px) scale(.9);filter:brightness(1.5);box-shadow:0 0 12px rgba(124,58,237,.8),inset 0 2px 4px rgba(0,0,0,.4)}
 .pill-label{font-size:9px;color:#9296a3;font-weight:800;letter-spacing:.5px;margin-top:4px}
 .pill-wrap{display:flex;flex-direction:column;align-items:center}
 /* 十字键 */
 .dpad{position:relative;width:142px;height:142px;flex:none}
-.dpad-shape{position:absolute;inset:0;background:linear-gradient(145deg,#575a66,#2c2f38);clip-path:polygon(35% 0,65% 0,65% 35%,100% 35%,100% 65%,65% 65%,65% 100%,35% 100%,35% 65%,0 65%,0 35%,35% 35%);filter:drop-shadow(0 6px 5px rgba(0,0,0,.4))}
+.dpad-shape{position:absolute;inset:0;background:linear-gradient(148deg,rgba(255,255,255,.36) 0%,rgba(255,255,255,.08) 16%,rgba(255,255,255,0) 38%,rgba(0,0,0,.22) 72%,rgba(0,0,0,.42) 100%),linear-gradient(160deg,#7c8192 0%,#4d5160 34%,#31343f 64%,#1c1e25 100%);clip-path:polygon(35% 0,65% 0,65% 35%,100% 35%,100% 65%,65% 65%,65% 100%,35% 100%,35% 65%,0 65%,0 35%,35% 35%);filter:drop-shadow(0 10px 7px rgba(0,0,0,.5)) drop-shadow(0 3px 0 rgba(0,0,0,.4)) drop-shadow(0 -1px 0 rgba(255,255,255,.22))}
 .dpad-dir{position:absolute;width:47px;height:47px;z-index:2;cursor:pointer;touch-action:none}
 .du{top:0;left:47px}.dd{bottom:0;left:47px}.dl{left:0;top:47px}.dr{right:0;top:47px}
-.dpad-dir::after{content:"";position:absolute;inset:4px;border-radius:8px;background:transparent;transition:background .04s,box-shadow .04s}
-.dpad-dir.pressed::after{background:rgba(139,124,240,.7);box-shadow:0 0 14px rgba(124,58,237,.85)}
-.dpad-hub{position:absolute;left:47px;top:47px;width:48px;height:48px;border-radius:50%;background:rgba(0,0,0,.18);box-shadow:inset 0 2px 5px rgba(0,0,0,.5);pointer-events:none}
+.dpad-dir::after{content:"";position:absolute;inset:5px;border-radius:9px;background:linear-gradient(180deg,rgba(255,255,255,.16) 0%,rgba(255,255,255,0) 46%,rgba(0,0,0,.2) 100%);box-shadow:inset 0 1px 1px rgba(255,255,255,.28),inset 0 -2px 3px rgba(0,0,0,.45);transition:background .05s,box-shadow .05s,transform .05s}
+.dpad-dir.pressed::after{background:linear-gradient(180deg,rgba(196,184,255,.92) 0%,rgba(110,86,235,.85) 100%);box-shadow:0 0 16px rgba(124,58,237,.95),inset 0 2px 5px rgba(255,255,255,.45);transform:translateY(1px)}
+.dpad-hub{position:absolute;left:47px;top:47px;width:48px;height:48px;border-radius:50%;background:radial-gradient(circle at 50% 36%,rgba(0,0,0,.1),rgba(0,0,0,.34) 52%,rgba(0,0,0,.66) 100%);box-shadow:inset 0 4px 8px rgba(0,0,0,.8),inset 0 -2px 4px rgba(255,255,255,.22),0 1px 1px rgba(255,255,255,.28);pointer-events:none}
 /* 菜单/主页图标 */
 .sys-mini{display:flex;gap:16px}
 .sys-ico{font-size:20px;color:#a0a4b0;cursor:pointer;filter:drop-shadow(0 1px 1px rgba(255,255,255,.8))}
@@ -257,6 +261,15 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
 .key-round.y{position:absolute;right:0;bottom:0;width:44px;height:44px;font-size:15px;background:radial-gradient(circle at 34% 28%,#8c5a6a,#4a2b3a 58%,#2e1a22)}
 .key-round.psp-face{display:none}
 .key-round.psp-face.show{display:flex}
+/* PSP/PS1 标准四键菱形：上△(X) 右○(A) 下×(B) 左□(Y)，四键等大、PSP 经典配色 */
+.ab-wrap.psp-mode{width:168px;height:168px}
+.ab-wrap.psp-mode .key-round{width:62px;height:62px;font-size:26px;background:radial-gradient(circle at 34% 28%,#6e717d,#3b3e48 58%,#24262e);color:#dfe1e9}
+.ab-wrap.psp-mode .key-round.x{left:53px;top:0;width:62px;height:62px;font-size:26px;color:#7ee787;background:radial-gradient(circle at 34% 28%,#4e7a58,#2b4632 58%,#1b2c20)}
+.ab-wrap.psp-mode .key-round.a{right:0;top:53px;width:62px;height:62px;font-size:26px;color:#ff8a8a;background:radial-gradient(circle at 34% 28%,#8c4a54,#4a2b33 58%,#2e1a20)}
+.ab-wrap.psp-mode .key-round.b{left:53px;bottom:0;width:62px;height:62px;font-size:26px;color:#79c0ff;background:radial-gradient(circle at 34% 28%,#4a6a8c,#2b3a4a 58%,#1a222e)}
+.ab-wrap.psp-mode .key-round.y{left:0;top:53px;width:62px;height:62px;font-size:26px;color:#f9a8d4;background:radial-gradient(circle at 34% 28%,#8c5a7a,#4a2b3e 58%,#2e1a26)}
+/* NDS 四键等大 2x2 */
+.ab-wrap.nds-mode .key-round.x,.ab-wrap.nds-mode .key-round.y{width:62px;height:62px;font-size:22px}
 /* 横屏：三栏 左控制 / 屏幕(3:2 铺满) / 右控制 */
 @media (orientation:landscape){
   .console-body{grid-template-columns:minmax(78px,1fr) minmax(0,3.2fr) minmax(78px,1fr);align-items:stretch;gap:6px}
@@ -271,21 +284,38 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
   .dpad-hub{left:34%;top:34%;width:32%;height:32%}
   .ab-wrap{width:clamp(92px,15vh,140px);height:clamp(86px,14vh,126px)}
   .key-round{width:clamp(46px,8vh,62px);height:clamp(46px,8vh,62px);font-size:clamp(16px,2.6vh,22px)}
+  .ab-wrap.psp-mode{width:clamp(126px,21vh,168px);height:clamp(126px,21vh,168px)}
+  .ab-wrap.psp-mode .key-round{width:37%;height:37%;font-size:clamp(16px,3vh,26px)}
+  .ab-wrap.psp-mode .key-round.x{left:31.5%;top:0;width:37%;height:37%}
+  .ab-wrap.psp-mode .key-round.a{right:0;top:31.5%;width:37%;height:37%}
+  .ab-wrap.psp-mode .key-round.b{left:31.5%;bottom:0;width:37%;height:37%}
+  .ab-wrap.psp-mode .key-round.y{left:0;top:31.5%;width:37%;height:37%}
+  .ab-wrap.nds-mode .key-round.x,.ab-wrap.nds-mode .key-round.y{width:clamp(46px,8vh,62px);height:clamp(46px,8vh,62px)}
   .ctrl-group{gap:5px}
 }
 /* 竖屏：屏幕上，手柄下（左右两区并排） */
 @media (orientation:portrait){
-  .console-body{grid-template-columns:1fr 1fr;grid-template-rows:auto 1fr;align-items:center}
+  .console-body{grid-template-columns:1fr 1fr;grid-template-rows:auto auto;align-content:center;align-items:center}
   .zone-screen{grid-column:1 / -1;grid-row:1;align-items:stretch;justify-content:flex-start;gap:6px}
-  .screen-bezel{flex:none;height:32vh;width:100%}
-  .zone{justify-content:center;gap:clamp(36px,6vh,64px);padding:0}
-  .zone-left{grid-column:1;grid-row:2}
-  .zone-right{grid-column:2;grid-row:2}
+  .screen-bezel{flex:none;height:30vh;width:100%}
+  .zone{justify-content:flex-start;gap:clamp(8px,1.8vh,20px);padding:0}
+  /* 两列都从行顶对齐：左右肩键(L/R)同高、间距相同，避免因右列更高导致 L 被居中下压 */
+  .zone-left{grid-column:1;grid-row:2;align-self:stretch}
+  .zone-right{grid-column:2;grid-row:2;align-self:stretch}
   .ctrl-group{gap:8px}
+  /* PSP 模式：右列 AB 四键区（power 14 + gap 8 + 150）比左列十字键（128）高，下移十字键组 33px 使两区中心同一水平 */
+  .zone-left.psp-layout .dpad-group{margin-top:33px}
   .dpad{width:128px;height:128px}
   .du,.dd,.dl,.dr{width:43px;height:43px}
   .du{left:43px}.dd{left:43px}.dl{top:43px}.dr{top:43px}
   .dpad-hub{left:43px;top:43px;width:42px;height:42px}
+  .ab-wrap.psp-mode{width:150px;height:150px}
+  .ab-wrap.psp-mode .key-round{width:56px;height:56px;font-size:24px}
+  .ab-wrap.psp-mode .key-round.x{left:47px;top:0;width:56px;height:56px}
+  .ab-wrap.psp-mode .key-round.a{right:0;top:47px;width:56px;height:56px}
+  .ab-wrap.psp-mode .key-round.b{left:47px;bottom:0;width:56px;height:56px}
+  .ab-wrap.psp-mode .key-round.y{left:0;top:47px;width:56px;height:56px}
+  .ab-wrap.nds-mode .key-round.x,.ab-wrap.nds-mode .key-round.y{width:62px;height:62px}
 }
 .rom-dir-card{background:linear-gradient(135deg,#ECFDF5,#D1FAE5);border:1px solid #A7F3D0;border-radius:16px;padding:15px 16px;margin:14px 16px}
 .rom-dir-card .rd-top{display:flex;align-items:flex-start;gap:10px}
@@ -293,6 +323,42 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
 .rom-dir-card .rd-title{font-weight:800;font-size:15px;color:#065F46}
 .rom-dir-card .rd-sub{font-size:12px;color:#047857;margin-top:4px;line-height:1.6}
 .rom-dir-card .rd-path{background:rgba(255,255,255,.72);border-radius:8px;padding:7px 10px;margin-top:10px;font-size:12px;color:#065F46;word-break:break-all;font-weight:600}
+/* 实体手柄映射反馈页 */
+.pm-hero{background:linear-gradient(135deg,#ECFDF5,#E0F2FE);border:1px solid #A7F3D0;border-radius:16px;padding:16px;margin:12px 16px;box-shadow:var(--shadow)}
+.pm-hero.off{background:#fff;border-color:var(--line)}
+.pm-hero.bad{background:linear-gradient(135deg,#FEF2F2,#FFF7ED);border-color:#FECACA}
+.pm-status{font-size:12px;font-weight:800;color:#047857;display:flex;align-items:center;gap:6px}
+.pm-hero.off .pm-status{color:var(--muted)}
+.pm-hero.bad .pm-status{color:#b91c1c}
+.pm-status i{width:8px;height:8px;border-radius:50%;background:#10B981;box-shadow:0 0 8px rgba(16,185,129,.9);flex:none}
+.pm-hero.off .pm-status i{background:#9CA3AF;box-shadow:none}
+.pm-hero.bad .pm-status i{background:#ef4444;box-shadow:0 0 8px rgba(239,68,68,.9)}
+.pm-last{font-size:23px;font-weight:900;color:#064E3B;margin-top:10px;line-height:1.25;word-break:break-all}
+.pm-hero.off .pm-last{color:#64748B}
+.pm-hero.bad .pm-last{color:#991B1B}
+.pm-sub{font-size:11px;color:#64748B;margin-top:8px;line-height:1.6}
+.pm-grid-title{font-size:12px;font-weight:800;color:#6B7280;margin:12px 18px 6px}
+.pm-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;padding:0 16px}
+.pm-key{background:#fff;border:1px solid #E5E7EB;border-radius:9px;padding:5px 2px;text-align:center;box-shadow:0 1px 2px rgba(0,0,0,.04);transition:background .08s,box-shadow .08s}
+.pm-key b{display:block;font-size:12px;font-weight:800;color:#374151;line-height:1.3;white-space:nowrap}
+.pm-key small{display:block;font-size:8px;color:#9CA3AF;white-space:nowrap}
+.pm-key.on{background:#ECFDF5;border-color:#10B981;box-shadow:0 0 0 2px rgba(16,185,129,.28),0 0 12px rgba(16,185,129,.35)}
+.pm-key.on b{color:#047857}
+.pm-key.last{background:#FFFBEB;border-color:#F59E0B;box-shadow:0 0 0 2px rgba(245,158,11,.25)}
+.pm-key.last b{color:#B45309}
+.pm-log{background:var(--card);border-radius:14px;padding:6px 14px;margin:12px 16px;box-shadow:var(--shadow)}
+.pm-log .empty{padding:16px}
+.pm-item{display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--line);font-size:13px}
+.pm-item:last-child{border-bottom:none}
+.pm-item .pm-idx{width:21px;height:21px;border-radius:50%;background:#EEF2FF;color:#4F46E5;font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center;flex:none}
+.pm-item .pm-txt{font-weight:800;color:#111827;word-break:break-all}
+.pm-item .pm-tag{margin-left:auto;font-size:10px;font-weight:800;padding:2px 7px;border-radius:999px;background:#ECFDF5;color:#047857;flex:none}
+.pm-item .pm-tag.bad{background:#FEF2F2;color:#B91C1C}
+.pm-pad{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
+.pm-pad:last-child{border-bottom:none}
+.pm-pad b{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pm-pad span{color:var(--muted);font-size:11px;margin-left:auto;white-space:nowrap}
+.pm-dot{width:8px;height:8px;border-radius:50%;background:#10B981;flex:none}
 .tabbar{position:fixed;bottom:0;left:0;right:0;max-width:640px;margin:0 auto;background:#fff;border-top:1px solid var(--line);display:flex;height:66px;z-index:50;box-shadow:0 -2px 14px rgba(0,0,0,.05);padding-bottom:env(safe-area-inset-bottom)}
 .tab{flex:1;border:none;background:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:var(--muted);cursor:pointer}
 .tab span{font-size:21px;line-height:1}
@@ -394,6 +460,16 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
           <div class="pe-go">›</div>
         </div>
       </div>
+      <div class="pad-entry" data-act="open-padmap">
+        <div class="pe-top">
+          <div class="pe-ic">🎯</div>
+          <div>
+            <div class="pe-title">实体手柄映射反馈</div>
+            <div class="pe-sub">按实体手柄按键实时显示“实体键 → 映射键”<br>仅核对映射用，不影响正常手机手柄页</div>
+          </div>
+          <div class="pe-go">›</div>
+        </div>
+      </div>
       <div class="rom-dir-card">
         <div class="rd-top">
           <div class="rd-ic">🗂️</div>
@@ -414,6 +490,34 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
           <li><strong>📱 手机当手柄</strong>：点上方「手机当手柄」。<strong>竖屏</strong>时上半屏实时显示游戏画面、下半屏是手柄；<strong>横屏</strong>时只显示手柄。支持多指同时按——投影仪摸不到时用这个。</li>
           <li><strong>手柄</strong>：蓝牙配对或 USB 接入的实体手柄，游戏中即插即用。</li>
           <li>游戏内点左侧 <strong>🎮</strong> 可存档 / 读档 / 重置 / 退出，存档自动保存在 ROM 同目录。</li>
+        </ol>
+      </div>
+    </section>
+    <section id="tab-padmap" class="tab-page">
+      <div class="section-head">
+        <h2>🎯 实体手柄映射反馈</h2>
+        <button data-act="padmap-clear">🧹 清空记录</button>
+      </div>
+      <div class="pm-hero off" id="pmCard">
+        <div class="pm-status" id="pmState"><i></i>等待实体手柄按键…</div>
+        <div class="pm-last" id="pmLast">—</div>
+        <div class="pm-sub" id="pmSub">在投影仪上按实体手柄任意键，这里会实时显示“实体键 → 模拟器键”并高亮对应键位。</div>
+      </div>
+      <div class="pm-grid-title">当前按住的映射键位（绿=按住，橙=最近一次）</div>
+      <div class="pm-grid" id="pmGrid"></div>
+      <div class="section-head" style="padding-top:14px"><h2 style="font-size:15px">最近测试记录</h2></div>
+      <div class="pm-log" id="pmLog"><div class="empty">还没有按键记录</div></div>
+      <div class="info-card">
+        <h3 style="display:flex;align-items:center;justify-content:space-between">🎮 已连接实体手柄 <button class="op" data-act="padmap-refresh" style="font-size:11px;padding:4px 9px">🔄 检测</button></h3>
+        <div id="pmPads"><div class="empty" style="padding:12px">检测中…</div></div>
+      </div>
+      <div class="help-card">
+        <h3>怎么核对</h3>
+        <ol>
+          <li>先在游戏页启动游戏（投影仪进入模拟器，实体手柄保持蓝牙/USB 连接）。</li>
+          <li>在本页逐个按实体手柄按键，看顶部“实体键 → 映射键”与下方键位高亮。</li>
+          <li>若显示“未映射”，回到投影仪游戏内 🎮 面板的按键绑定，把该实体键补绑到目标键位。</li>
+          <li>本页只在你打开时短间隔检测，离开本页自动停止，不会在手机手柄页常驻回显。</li>
         </ol>
       </div>
     </section>
@@ -462,6 +566,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
     <button class="tab active" data-tab="home"><span>🏠</span>首页</button>
     <button class="tab" data-tab="remote"><span>🎛️</span>遥控</button>
     <button class="tab" data-tab="games"><span>🎮</span>游戏</button>
+    <button class="tab" data-tab="padmap"><span>🎯</span>映射</button>
     <button class="tab" data-tab="files"><span>📁</span>文件</button>
     <button class="tab" data-tab="browse"><span>🗂️</span>浏览</button>
     <button class="tab" data-tab="apps"><span>📦</span>应用</button>
@@ -475,6 +580,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
     <div class="console-top">
       <span class="ct-title">🎮 手机手柄</span>
       <span class="ct-stat" id="padConn">● 未连接</span>
+      <span class="ct-stat" id="padLive" style="margin-left:8px;font-variant-numeric:tabular-nums"></span>
       <button class="ct-close" data-act="pad-close">✕ 退出</button>
     </div>
     <div class="console-body">
@@ -639,7 +745,7 @@ const S={info:null,files:[],apps:[],games:[],emu:null,pad:null,curPlatform:'gba'
 const $=id=>document.getElementById(id);
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function toast(msg){const t=$('toast');t.textContent=msg;t.className='show';clearTimeout(t._t);t._t=setTimeout(()=>t.className='',3200);}
-async function api(method,url,body){const opt={method,headers:{}};if(body!==undefined){opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(body);}const resp=await fetch(url,opt);let data;try{data=await resp.json();}catch(e){data={};}if(!resp.ok)throw new Error(data.detail||data.msg||'请求失败');return data;}
+async function api(method,url,body){const opt={method,headers:{}};if(body!==undefined){opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(body);}const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),12000);opt.signal=ctl.signal;try{const resp=await fetch(url,opt);let data;try{data=await resp.json();}catch(e){data={};}if(!resp.ok)throw new Error(data.detail||data.msg||'请求失败');return data;}finally{clearTimeout(timer);}}
 
 /* ===== 游戏画面镜像（横竖屏都在掌机屏幕里实时显示投影仪画面） ===== */
 const ScreenCtl=(()=>{
@@ -712,9 +818,29 @@ window.addEventListener('orientationchange',()=>setTimeout(()=>ScreenCtl.orienta
 /* ===== 手机当手柄 ===== */
 const PadCtl=(()=>{
   const pressed=new Set();       // 当前按住的 GBA 位索引
-  let overlay=null, timer=null, lastMask=-1, sending=false, conn=false, pending=false;
+  let overlay=null, timer=null, lastMask=-1, sending=false, conn=false, pending=false, liveTimer=null;
   function mask(){let m=0;pressed.forEach(b=>{m|=(1<<b);});return m;}
   function setConn(ok){conn=ok;const el=$('padConn');if(el){el.textContent=ok?'● 已连接':'● 未连接';el.style.color=ok?'#34D399':'#9AA1B1';}}
+  // 实时诊断：显示核心实际帧率与服务端收到的按键，一眼分辨「卡」还是「手柄没送达」
+  const KEY_NAMES=['A','B','SEL','START','→','←','↑','↓','R','L','△','□'];
+  function startLive(){
+    if(liveTimer)return;
+    const tick=async()=>{
+      try{
+        const r=await api('GET','/api/emulator/status');
+        const el=$('padLive');if(!el)return;
+        const fps=r.fps||0;
+        let ks=r.keys||0, names=[];
+        for(let i=0;i<KEY_NAMES.length;i++)if(ks&(1<<i))names.push(KEY_NAMES[i]);
+        const fpsColor=fps>=25?'#059669':(fps>=10?'#d97706':'#dc2626');
+        el.innerHTML='<span style="color:'+fpsColor+';font-weight:800">'+fps+' fps</span>'
+          +' · 按键 '+(names.length?names.join('+'):'无')
+          +(r.diag&&r.diag.indexOf('hw=0')>=0?' <span style="color:#dc2626">· 软件渲染</span>':'');
+      }catch(e){}
+    };
+    tick();liveTimer=setInterval(tick,1000);
+  }
+  function stopLive(){if(liveTimer){clearInterval(liveTimer);liveTimer=null;}}
   // 合并发送：忙碌时不丢弃，标记 pending，完成后立即补发最新状态，避免快速连击被吞
   async function send(force){
     const m=mask();
@@ -785,14 +911,25 @@ const PadCtl=(()=>{
     }));
   }
   function touchHint(on){const el=$('touchHint');if(el)el.style.display=(S.curPlatform==='nds')?(on?'block':'none'):'none';}
-  // 按游戏平台适配面键：GBA 隐藏 X/Y；NDS 显示 X/Y；PSP/PS1 显示 △/□
+  // 按游戏平台适配面键：GBA 只显 A/B；NDS 四键等大 X/Y/A/B；
+  // PSP/PS1 四键等大菱形，标准 △(上) ○(右) ×(下) □(左)
   function applyPadLayout(plat){
     S.curPlatform=plat;
     const x=document.querySelector('.key-round.x.psp-face');
     const y=document.querySelector('.key-round.y.psp-face');
-    const show=(plat==='nds'||plat==='psp'||plat==='ps1');
-    if(x){x.classList.toggle('show',show);x.textContent=(plat==='nds'?'X':'△');}
-    if(y){y.classList.toggle('show',show);y.textContent=(plat==='nds'?'Y':'□');}
+    const a=document.querySelector('.key-round.a');
+    const b=document.querySelector('.key-round.b');
+    const wrap=document.querySelector('.ab-wrap');
+    const psp=(plat==='psp'||plat==='ps1');
+    const nds=(plat==='nds');
+    const show=psp||nds;
+    if(x){x.classList.toggle('show',show);x.textContent=(psp?'△':'X');}
+    if(y){y.classList.toggle('show',show);y.textContent=(psp?'□':'Y');}
+    if(a) a.textContent=(psp?'○':'A');
+    if(b) b.textContent=(psp?'×':'B');
+    if(wrap){wrap.classList.toggle('psp-mode',psp);wrap.classList.toggle('nds-mode',nds);}
+    const zl=document.querySelector('.zone-left');
+    if(zl) zl.classList.toggle('psp-layout',psp);
   }
   function bindKeys(){
     // 所有带 data-bit 的立体按键（十字键 / A / B / L / R / START / SELECT）
@@ -812,15 +949,15 @@ const PadCtl=(()=>{
     overlay=$('padOverlay');overlay.classList.add('show');
     bindKeys();
     setConn(false);send(true);
-    ScreenCtl.start();
+    ScreenCtl.start();startLive();
     // 从投影仪读取当前游戏平台，自动适配面键（X/Y 或 △/□）与触摸提示
     api('GET','/api/emulator/status').then(r=>{
       if(r&&r.platform)applyPadLayout(r.platform);
       const isNds=S.curPlatform==='nds';
       const hint=$('touchHint');if(hint)hint.style.display=isNds?'block':'none';
-      toast(isNds ? 'NDS 掌机就绪：点/划画面触摸，右侧 X/Y 已显示'
+      toast(isNds ? 'NDS 掌机就绪：点/划画面触摸，右侧 X/Y/A/B 等大'
         : (S.curPlatform==='psp'||S.curPlatform==='ps1'
-          ? '掌机已就绪：右侧 △/□ 已显示'
+          ? 'PSP 掌机就绪：△○×□ 等大四键已启用'
           : (window.innerHeight>=window.innerWidth
             ? '掌机已就绪：中间看画面，两侧按键操作'
             : '掌机已就绪：上半屏看画面，下半屏操作')));
@@ -853,11 +990,120 @@ const PadCtl=(()=>{
   function close(){
     pressed.clear();send(true);stopHeartbeat();
     if(S.curPlatform==='nds')sendTouch(0,0,false);
-    ScreenCtl.stop();
+    ScreenCtl.stop();stopLive();
     if(overlay)overlay.classList.remove('show');
     setConn(false);
   }
   return {open,close,tool};
+})();
+
+/* ===== 实体手柄映射反馈页（只在打开本页时短间隔轮询） ===== */
+const PadMapCtl=(()=>{
+  const TILES=[
+    {bit:0,gba:'A',nds:'A',psp:'○'},
+    {bit:1,gba:'B',nds:'B',psp:'×'},
+    {bit:10,gba:'X',nds:'X',psp:'△'},
+    {bit:11,gba:'Y',nds:'Y',psp:'□'},
+    {bit:9,label:'L'},
+    {bit:8,label:'R'},
+    {bit:3,label:'START'},
+    {bit:2,label:'SELECT'},
+    {bit:6,label:'↑'},
+    {bit:7,label:'↓'},
+    {bit:5,label:'←'},
+    {bit:4,label:'→'},
+    {bit:12,label:'L2'},
+    {bit:13,label:'R2'}
+  ];
+  let want=false, timer=null, busy=false, plat='gba', lastTxt='', currentLast='', hwNow=0, lastBit=0, hist=[], pads=[], padCount=-1;
+  function labelFor(t){
+    if(t.label)return t.label;
+    if(plat==='psp'||plat==='ps1')return t.psp;
+    if(plat==='nds')return t.nds;
+    return t.gba;
+  }
+  function hwNames(mask){
+    const arr=[];TILES.forEach(t=>{if(mask&(1<<t.bit))arr.push(labelFor(t));});
+    return arr.join('+')||'无';
+  }
+  function renderGrid(hw,lb){
+    const box=$('pmGrid');if(!box)return;
+    box.innerHTML=TILES.map(t=>{
+      const on=!!(hw&(1<<t.bit)), last=!!(lb&(1<<t.bit))&&!on;
+      return '<div class="pm-key'+(on?' on':(last?' last':''))+'"><b>'+esc(labelFor(t))+'</b><small>bit '+t.bit+'</small></div>';
+    }).join('');
+  }
+  function renderState(hw,last,lb){
+    hwNow=hw;lastBit=lb;currentLast=last||'';
+    renderGrid(hw,lb);
+    const card=$('pmCard'),state=$('pmState'),big=$('pmLast'),sub=$('pmSub');
+    if(!card||!state||!big)return;
+    const bad=!!(last&&last.indexOf('未映射')>=0);
+    card.className='pm-hero'+(bad?' bad':((hw||last)?'':' off'));
+    if(bad)state.innerHTML='<i></i>⚠️ 有实体按键未映射';
+    else if(hw)state.innerHTML='<i></i>实体手柄按下中';
+    else if(last)state.innerHTML='<i></i>最近一次实体按键（已松开）';
+    else if(padCount===0)state.innerHTML='<i></i>未检测到实体手柄';
+    else state.innerHTML='<i></i>等待实体手柄按键…';
+    big.textContent=last||(hw?hwNames(hw):'—');
+    let tip='';
+    if(hw&&last)tip='当前按住：'+hwNames(hw)+'；最近按键保留 5 秒，方便核对映射。';
+    else if(hw)tip='当前按住：'+hwNames(hw);
+    else if(last)tip='在投影仪上继续按实体手柄按键即可核对下一个；超过 5 秒未按键将恢复等待。';
+    else if(padCount===0)tip='请先用蓝牙或 USB 连接实体手柄并启动游戏，再按手柄按键；本页只做映射核对。';
+    else tip='在投影仪上按实体手柄任意键，这里实时显示“实体键 → 模拟器键”并高亮对应键位。';
+    if(sub)sub.textContent=tip;
+  }
+  function renderPads(){
+    const box=$('pmPads');if(!box)return;
+    if(padCount<0){box.innerHTML='<div class="empty" style="padding:12px">读取中…</div>';return;}
+    if(!pads.length){box.innerHTML='<div class="empty" style="padding:12px">未检测到实体手柄（蓝牙/USB 连接后点「检测」）</div>';return;}
+    box.innerHTML=pads.map(d=>'<div class="pm-pad"><i class="pm-dot"></i><b>'+esc(d.name||'手柄')+'</b><span>'+esc(d.kind||'')+' · id '+esc(String(d.id))+'</span></div>').join('');
+  }
+  function renderHist(){
+    const box=$('pmLog');if(!box)return;
+    if(!hist.length){box.innerHTML='<div class="empty" style="padding:16px">还没有按键记录</div>';return;}
+    box.innerHTML=hist.map((h,i)=>'<div class="pm-item"><span class="pm-idx">'+(i+1)+'</span><span class="pm-txt">'+esc(h.txt)+'</span><span class="pm-tag'+(h.bad?' bad':'')+'">'+(h.bad?'未映射':'已映射')+'</span></div>').join('');
+  }
+  async function refresh(){
+    try{const r=await api('GET','/api/gamepad');pads=r.devices||[];padCount=r.count||0;renderPads();if(want&&timer)renderState(hwNow,currentLast,lastBit);}
+    catch(e){padCount=-1;renderPads();}
+  }
+  async function tick(){
+    if(busy)return;busy=true;
+    try{
+      const r=await api('GET','/api/emulator/status');
+      if(r.platform)plat=r.platform;
+      const hw=r.hwkeys||0,last=r.hwlast||'',lb=r.hwlastBit||0;
+      if(last&&last!==lastTxt){
+        lastTxt=last;
+        hist.unshift({txt:last,bad:last.indexOf('未映射')>=0});
+        if(hist.length>12)hist.length=12;
+        renderHist();
+      }else if(!last){lastTxt='';}
+      renderState(hw,last,lb);
+    }catch(e){
+      const st=$('pmState');if(st)st.innerHTML='<i></i>连接投影仪失败，重试中…';
+    }finally{busy=false;}
+  }
+  function sync(){
+    const should=want&&!document.hidden;
+    if(should&&!timer){
+      timer=setInterval(tick,300);
+      refresh();
+      tick();
+    }else if(!should&&timer){
+      clearInterval(timer);timer=null;
+    }
+  }
+  function onTab(on){
+    want=!!on;
+    if(want){renderPads();renderHist();if(!timer)renderState(0,'',0);}
+    sync();
+  }
+  function clear(){hist=[];lastTxt=currentLast;renderHist();}
+  document.addEventListener('visibilitychange',sync);
+  return {onTab,clear,refresh};
 })();
 
 /* ===== 倍速选择浮层 ===== */
@@ -1139,8 +1385,9 @@ async function init(){
       '<div class="stat"><div class="stat-v" id="statFiles">0</div><div class="stat-l">文件数</div></div>'+
       '<div class="stat"><div class="stat-v" id="statApps">0</div><div class="stat-l">应用数</div></div>';
     api('GET','/api/apps').then(a=>{S.apps=a;if($('statApps'))$('statApps').textContent=a.length;}).catch(()=>{});
-  }catch(e){toast('获取设备信息失败：'+e.message);}
+  }catch(e){$('addrUrl').textContent=location.host?('http://'+location.host):'地址获取失败，请刷新';toast('获取设备信息失败：'+e.message);}
   loadFiles();
+  if(location.hash==='#padmap')switchTab('padmap');
 }
 async function loadFiles(){try{S.files=await api('GET','/api/files');if($('statFiles'))$('statFiles').textContent=S.files.length;renderFiles();}catch(e){$('fileList').innerHTML='<div class="empty">加载失败：'+esc(e.message)+'</div>';}}
 function renderFiles(){const box=$('fileList');if(!S.files.length){box.innerHTML='<div class="empty">📂 暂无文件，去首页上传吧</div>';return;}box.innerHTML=S.files.map(f=>{const ops=(f.is_apk?'<button class="op install" data-act="install" data-name="'+esc(f.name)+'">安装</button>':'')+'<button class="op" data-act="download" data-name="'+esc(f.name)+'">下载</button><button class="op danger" data-act="delete" data-name="'+esc(f.name)+'">删除</button>';return '<div class="file-card"><div class="file-icon">'+f.icon+'</div><div class="file-main"><div class="file-name" title="'+esc(f.name)+'">'+esc(f.name)+'</div><div class="file-meta">'+esc(f.size)+' · '+esc(f.mtime)+'</div></div><div class="file-ops">'+ops+'</div></div>';}).join('');}
@@ -1161,7 +1408,7 @@ function renderGameFilter(){
 }
 function renderGameList(){
   const box=$('gameList');
-  if(!S.games.length){$('gameFilter').innerHTML='';box.innerHTML='<div class="empty">🎮 还没找到游戏<br><span style="font-size:12px">把 GBA(.gba/.gb/.gbc)、PSP(.iso/.cso/.pbp)、PS1(.bin/.cue/.chd)、NDS(.nds) 游戏放进投影仪 Download 目录，再点「刷新」。PSP/PS1/NDS 需 arm64 投影仪。</span></div>';return;}
+  if(!S.games.length){$('gameFilter').innerHTML='';box.innerHTML='<div class="empty">🎮 还没找到游戏<br><span style="font-size:12px">把 GBA(.gba/.gb/.gbc)、PSP(.iso/.cso/.pbp)、PS1(.bin/.cue/.chd)、NDS(.nds) 游戏放进投影仪 Download 目录，再点「刷新」。PSP/PS1/NDS 已同时支持 32 位与 64 位设备。</span></div>';return;}
   const shown=S.gameFilter==='all'?S.games:S.games.filter(g=>platKey(g)===S.gameFilter);
   if(!shown.length){box.innerHTML='<div class="empty">这个分类下还没有游戏<br><span style="font-size:12px">把对应 ROM 放进 Download 目录再点「刷新」</span></div>';return;}
   const groups=(S.gameFilter==='all')?PLATS:PLATS.filter(p=>p.key===S.gameFilter);
@@ -1175,7 +1422,7 @@ function renderGameList(){
       const cover=g.cover?'<img src="/api/cover?name='+encodeURIComponent(g.name)+'" alt="">':'<div class="cl-ph">🕹️</div>';
       const k=platKey(g);
       return '<div class="cart-item" data-act="play-native" data-name="'+esc(g.name)+'">'
-        +'<div class="cart-shell '+k+'"><button class="cart-del" data-act="delete-game" data-name="'+esc(g.name)+'" title="删除">×</button>'
+        +'<div class="cart-shell '+k+'"><button class="cart-saves" data-act="delete-saves" data-name="'+esc(g.name)+'" title="删除该游戏存档">💾</button><button class="cart-del" data-act="delete-game" data-name="'+esc(g.name)+'" title="删除游戏">×</button>'
         +'<div class="cart-label">'+cover+'</div><div class="cart-pins"></div></div>'
         +'<div class="cart-name" title="'+esc(g.name)+'">'+esc(g.title)+'</div>'
         +'<div class="cart-meta">'+esc(g.platform||'GBA')+' · '+esc(g.size)+'</div></div>';
@@ -1197,46 +1444,164 @@ async function loadGamepad(){
     $('padSub').textContent=n>0?S.pad.devices.map(d=>d.name).join('、'):'用蓝牙配对或 USB 接入后点「刷新」';
   }catch(e){$('padTitle').textContent='手柄状态未知';}
 }
-const CHUNK_SIZE=1024*1024; // 1MB 每块
+const CHUNK_SIZE=8*1024*1024; // 8MB 每块：降级通道用
+const WS_FRAME=2*1024*1024;   // 2MB 每 WebSocket 帧：单连接持续直写，减少帧头开销
+const WS_BACKPRESSURE=8*1024*1024; // 发送缓冲超过 8MB 时等待排空，避免手机内存膨胀
+let uploadQueue=Promise.resolve(); // 文件级串行队列：一次只传一个，避免多文件抢带宽
+
+/** WebSocket 单连接流式上传：一次握手持续发送，服务端字节级断点续传 */
+function uploadWs(file,target,onProgress){
+  return new Promise((resolve,reject)=>{
+    const size=file.size, t0=performance.now();
+    let failed=false, retries=0, stall=0, confirmed=0;
+    const wsBase=(location.protocol==='https:'?'wss://':'ws://')+location.hostname+':8891';
+
+    function report(shown){
+      const sec=(performance.now()-t0)/1000;
+      const mbps=sec>0.2?(shown/1048576/sec).toFixed(1):'--';
+      onProgress(Math.min(99,Math.round(shown/size*100)),mbps);
+    }
+
+    function connect(expectOffset,isFirst){
+      return new Promise((res,rej)=>{
+        const url=wsBase+'/api/ws-upload?filename='+encodeURIComponent(file.name)
+          +'&target='+target+'&size='+size+'&offset='+expectOffset+'&first='+(isFirst?1:0);
+        let ws;
+        try{ws=new WebSocket(url);}catch(e){rej(e);return;}
+        let started=false, settled=false;
+
+        function fail(e){
+          if(settled)return; settled=true;
+          try{ws.close();}catch(_){}
+          rej(e||new Error('连接中断'));
+        }
+        ws.onclose=()=>fail(new Error('连接中断'));
+        ws.onerror=()=>fail(new Error('连接失败'));
+        ws.onmessage=ev=>{
+          let d={};try{d=JSON.parse(ev.data);}catch(_){}
+          if(!started){
+            if(!d.ok){fail(new Error(d.msg||'服务端拒绝'));return;}
+            started=true; confirmed=d.offset||0; // 一律以服务端实际落盘长度为准
+            report(confirmed);
+            pump().catch(fail);
+          }else if(d.complete!==undefined){
+            if(settled)return;
+            if(d.ok && d.complete && d.size===size){
+              settled=true; try{ws.close();}catch(_){}
+              onProgress(100,'--'); resolve();
+            }else{
+              // 落盘长度与文件大小不符：从服务端真实长度续传，不报成功
+              confirmed=d.size||0;
+              fail(new Error('未传完，从 '+confirmed+' 字节续传'));
+            }
+          }
+        };
+
+        async function pump(){
+          let pos=confirmed;
+          while(!settled && pos<size){
+            if(ws.bufferedAmount>WS_BACKPRESSURE){
+              await new Promise(r=>setTimeout(r,25));
+              continue;
+            }
+            const end=Math.min(pos+WS_FRAME,size);
+            const ab=await file.slice(pos,end).arrayBuffer();
+            if(settled)return;
+            ws.send(ab);
+            pos=end;
+            report(Math.max(confirmed,Math.min(size,pos-ws.bufferedAmount)));
+          }
+          if(!settled && pos>=size){
+            // 等发送缓冲排空后再发 done，确保服务端收齐所有帧
+            while(!settled && ws.bufferedAmount>0) await new Promise(r=>setTimeout(r,20));
+            if(!settled) ws.send('{"done":true}');
+          }
+        }
+      });
+    }
+
+    async function run(){
+      while(!failed){
+        const before=confirmed;
+        try{
+          await connect(confirmed, retries===0); // 仅首次清空旧文件，重连一律续传
+          return;
+        }catch(e){
+          retries++;
+          if(confirmed>before) stall=0; else stall++;
+          // 连续 4 次无任何落盘进展，或重试耗尽才判失败降级
+          if(retries>60 || stall>=4){failed=true;reject(e);return;}
+          await new Promise(r=>setTimeout(r,Math.min(1500,300*retries)));
+        }
+      }
+    }
+    run();
+  });
+}
+
+/** 降级通道：服务端 8890 原生分片 HTTP 流式上传 */
 function uploadChunked(file,target,onProgress,boxId){
   return new Promise((resolve,reject)=>{
     const size=file.size; const total=Math.ceil(size/CHUNK_SIZE);
-    let sent=0, idx=0;
-    function sendChunk(){
-      if(idx>=total){resolve();return;}
-      const start=idx*CHUNK_SIZE, end=Math.min(start+CHUNK_SIZE,size);
-      const blob=file.slice(start,end);
-      let attempt=0;
-      function attemptSend(){
-        const xhr=new XMLHttpRequest();
-        xhr.open('POST','/api/upload-chunk?filename='+encodeURIComponent(file.name)+'&target='+target+'&offset='+start+'&first='+(idx===0?1:0));
-        xhr.setRequestHeader('Content-Type','application/octet-stream');
-        xhr.onload=()=>{
-          if(xhr.status===200){
-            let ok=false;try{ok=JSON.parse(xhr.responseText).ok;}catch(e){}
-            if(ok){sent=end;idx++;onProgress(Math.round(sent/size*100));sendChunk();}
-            else{retryOrFail();}
-          }else retryOrFail();
-        };
-        xhr.onerror=retryOrFail;
-        xhr.send(blob);
-        function retryOrFail(){
-          attempt++;
-          if(attempt<=3){setTimeout(attemptSend,400*attempt);}
-          else reject(new Error('第'+(idx+1)+'/'+total+'块上传失败'));
-        }
-      }
-      attemptSend();
+    const t0=performance.now();
+    let idx=0, doneBytes=0, failed=false;
+    function report(extra){
+      const sec=(performance.now()-t0)/1000;
+      const shown=doneBytes+(extra||0);
+      const mbps=sec>0.2?(shown/1048576/sec).toFixed(1):'--';
+      onProgress(Math.min(99,Math.round(shown/size*100)),mbps);
     }
-    sendChunk();
+    function sendPart(i){
+      return new Promise((res,rej)=>{
+        const start=i*CHUNK_SIZE, end=Math.min(start+CHUNK_SIZE,size);
+        const blob=file.slice(start,end);
+        let attempt=0;
+        function attemptSend(){
+          if(failed)return rej(new Error('abort'));
+          const xhr=new XMLHttpRequest();
+          xhr.open('POST',location.protocol+'//'+location.hostname+':8890/api/upload-chunk?filename='+encodeURIComponent(file.name)+'&target='+target+'&offset='+start+'&first='+(i===0?1:0));
+          xhr.setRequestHeader('Content-Type','application/octet-stream');
+          xhr.timeout=180000;
+          // 实时上报块内已发字节，进度和速率平滑更新，不再等整块完成才跳
+          xhr.upload.onprogress=ev=>report(ev.loaded);
+          xhr.onload=()=>{
+            if(xhr.status===200){
+              let d={};try{d=JSON.parse(xhr.responseText);}catch(e){}
+              if(d.ok && d.got===end-start){res(end-start);return;} // 严格校验本块完整落盘
+            }
+            retryOrFail();
+          };
+          xhr.onerror=retryOrFail;
+          xhr.ontimeout=retryOrFail;
+          xhr.send(blob);
+          function retryOrFail(){
+            attempt++;
+            if(attempt<=4){setTimeout(attemptSend,300*attempt);}
+            else rej(new Error('第'+(i+1)+'/'+total+'块上传失败'));
+          }
+        }
+        attemptSend();
+      });
+    }
+    async function run(){
+      while(!failed && idx<total){
+        try{
+          const n=await sendPart(idx);
+          doneBytes+=n; idx++; report(0);
+        }catch(e){if(!failed){failed=true;reject(e);}return;}
+      }
+      if(!failed)resolve();
+    }
+    run();
   });
 }
-function uploadFiles(files){Array.from(files).forEach(async(file)=>{
+function uploadOne(file){
   const id='up_'+Date.now()+'_'+Math.random().toString(36).slice(2,6);
   const box=document.createElement('div');box.className='up-item';box.id=id;
-  box.innerHTML='<div class="up-row"><span class="up-name">'+esc(file.name)+'</span><span class="up-pct" id="'+id+'_pct">0%</span></div><div class="up-bar"><div class="up-fill" id="'+id+'_fill"></div></div>';
+  box.innerHTML='<div class="up-row"><span class="up-name">'+esc(file.name)+'</span><span class="up-pct" id="'+id+'_pct">排队中</span></div><div class="up-bar"><div class="up-fill" id="'+id+'_fill"></div></div>';
   $('uploadList').prepend(box);
-  try{await uploadChunked(file,'file',p=>{$(id+'_pct').textContent=p+'%';$(id+'_fill').style.width=p+'%';},id);
+  const onProg=(p,mbps)=>{$(id+'_pct').textContent=p+'% · '+mbps+' MB/s';$(id+'_fill').style.width=p+'%';};
+  return uploadWs(file,'file',onProg).catch(()=>uploadChunked(file,'file',onProg,id)).then(()=>{
     $(id+'_pct').textContent='✅ 完成';$(id+'_fill').style.background='var(--ok)';loadFiles();
     if(file.name.toLowerCase().endsWith('.apk')){
       const btn=document.createElement('button');btn.className='up-install';btn.textContent='📲 立即安装';
@@ -1246,9 +1611,14 @@ function uploadFiles(files){Array.from(files).forEach(async(file)=>{
     }else{
       toast(file.name+' 上传成功');
     }
-  }catch(e){$(id+'_pct').textContent='❌ 失败';toast('上传失败：'+e.message);}
-});}
-function switchTab(tab){document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));document.querySelectorAll('.tab-page').forEach(p=>p.classList.toggle('active',p.id==='tab-'+tab));if(tab==='files')loadFiles();if(tab==='apps')loadApps();if(tab==='browse')loadBrowse('');if(tab==='games')loadGames();if(tab==='remote')RemoteCtl.refresh();window.scrollTo(0,0);}
+  }).catch(e=>{$(id+'_pct').textContent='❌ 失败';toast('上传失败：'+e.message);});
+}
+function uploadFiles(files){
+  Array.from(files).forEach(file=>{
+    uploadQueue=uploadQueue.then(()=>uploadOne(file));
+  });
+}
+function switchTab(tab){document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));document.querySelectorAll('.tab-page').forEach(p=>p.classList.toggle('active',p.id==='tab-'+tab));if(tab==='files')loadFiles();if(tab==='apps')loadApps();if(tab==='browse')loadBrowse('');if(tab==='games')loadGames();if(tab==='remote')RemoteCtl.refresh();try{PadMapCtl.onTab(tab==='padmap');}catch(e){}window.scrollTo(0,0);}
 async function loadBrowse(path){const box=$('browseList');box.innerHTML='<div class="empty">加载中…</div>';try{const url='/api/browse'+(path?'?path='+encodeURIComponent(path):'');const d=await api('GET',url);$('browsePath').textContent='📍 '+d.path;if(!d.items.length){box.innerHTML='<div class="empty">📂 此目录为空</div>';return;}let html='';if(d.parent)html+='<div class="browse-item" data-act="browse-enter" data-name="'+esc(d.parent)+'"><div class="bi">↩️</div><div class="bm"><div class="bn">返回上级</div><div class="bm2">..</div></div></div>';html+=d.items.map(f=>{const op=f.is_apk?'<button class="op install" data-act="install-path" data-name="'+esc(f.path)+'">安装</button>':'';return '<div class="browse-item" data-act="'+(f.isDir?'browse-enter':'browse-file')+'" data-name="'+esc(f.path)+'"><div class="bi">'+f.icon+'</div><div class="bm"><div class="bn">'+esc(f.name)+'</div><div class="bm2">'+(f.isDir?'文件夹':esc(f.size)+' · '+esc(f.mtime))+'</div></div><div class="bop">'+op+'</div></div>';}).join('');box.innerHTML=html;}catch(e){box.innerHTML='<div class="empty">加载失败：'+esc(e.message)+'</div>';}}
 document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>switchTab(b.dataset.tab)));
 $('uploadZone').addEventListener('click',()=>$('fileInput').click());
@@ -1257,6 +1627,9 @@ $('fileInput').addEventListener('change',e=>{uploadFiles(e.target.files);e.targe
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]');if(!b)return;const act=b.dataset.act,name=b.dataset.name;try{
   if(act==='pad-open'){PadCtl.open();}
   else if(act==='pad-close'){PadCtl.close();}
+  else if(act==='open-padmap'){switchTab('padmap');}
+  else if(act==='padmap-clear'){PadMapCtl.clear();}
+  else if(act==='padmap-refresh'){PadMapCtl.refresh();}
   else if(act==='speed-cancel'){SpeedPicker.close();}
   else if(act==='fps-cancel'){FpsPicker.close();}
   else if(act==='sharp-cancel'){SharpPicker.close();}
@@ -1291,6 +1664,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
   else if(act==='play-native'){toast('正在启动 '+name+' …');const g=S.games.find(x=>x.name===name);S.curPlatform=(g&&g.platform||'GBA').toLowerCase();const r=await api('POST','/api/play-native/'+encodeURIComponent(name));if(r.ok){toast('✅ 已启动，请在投影仪上查看');}else{toast('启动失败：'+(r.msg||'未知错误'));}}
   else if(act==='play'){toast('正在启动 '+name+' …');const r=await api('POST','/api/play/'+encodeURIComponent(name));if(r.ok){toast('✅ 已调起 My Boy，请在投影仪上查看');}else{toast('启动失败：'+(r.msg||'未知错误'));}}
   else if(act==='delete-game'){if(!confirm('确定删除游戏「'+name+'」？'))return;await api('DELETE','/api/games/'+encodeURIComponent(name));toast('已删除');loadGames();}
+  else if(act==='delete-saves'){if(!confirm('确定删除「'+name+'」的所有存档（含自动存档与 3 个槽位）？'))return;const r=await api('DELETE','/api/game-saves/'+encodeURIComponent(name));toast(r.ok?('已删除 '+(r.count||0)+' 个存档'):('删除失败：'+(r.msg||'未知错误')));}
   else if(act==='browse-home'){loadBrowse('');}
   else if(act==='browse-enter'){loadBrowse(name);}
   else if(act==='browse-file'){if(name.toLowerCase().endsWith('.apk')){toast('这是 APK，点右侧「安装」即可');}else{toast('文件：'+name);}}

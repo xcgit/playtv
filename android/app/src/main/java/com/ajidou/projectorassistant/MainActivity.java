@@ -266,7 +266,7 @@ public class MainActivity extends Activity {
         chip.setPadding(dp(14), dp(8), dp(14), dp(8));
         chip.setClickable(true);
         chip.setFocusable(true);
-        chip.setBackground(chipBg(key.equals(gameFilterKey) ? color : 0xFFB9BFCC));
+        chip.setBackground(chipBg(key.equals(gameFilterKey) ? color : 0xFF2B334C));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.rightMargin = dp(8);
@@ -285,7 +285,7 @@ public class MainActivity extends Activity {
         if (allGames.isEmpty()) {
             TextView empty = new TextView(this);
             empty.setText("还没有游戏。把 ROM 拷进 Download 目录，或用手机上传后点「刷新」。");
-            empty.setTextColor(0xFF8B93A7);
+            empty.setTextColor(0xFF9AA3BA);
             empty.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
             empty.setPadding(0, dp(6), 0, dp(6));
             gameList.addView(empty);
@@ -303,7 +303,7 @@ public class MainActivity extends Activity {
             // 分组标题
             TextView head = new TextView(this);
             head.setText(PLAT_ICONS[i] + "  " + PLAT_NAMES[i] + "   ·   " + group.size() + " 款");
-            head.setTextColor(0xFF1F2430);
+            head.setTextColor(0xFFEFF1F7);
             head.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14);
             head.setTypeface(null, android.graphics.Typeface.BOLD);
             head.setPadding(dp(2), dp(10), dp(2), dp(6));
@@ -339,14 +339,14 @@ public class MainActivity extends Activity {
                 TextView title = new TextView(this);
                 String mark = g.played > 0 ? "  ·  最近玩过" : "";
                 title.setText(g.title + mark);
-                title.setTextColor(0xFF1F2430);
+                title.setTextColor(0xFFEFF1F7);
                 title.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15);
                 title.setSingleLine(true);
                 title.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 TextView meta = new TextView(this);
                 meta.setText((g.size / 1024 / 1024) + "." + ((g.size / 1024) % 1024) + " MB"
                         + (g.cover != null ? "  ·  有封面" : ""));
-                meta.setTextColor(0xFF8B93A7);
+                meta.setTextColor(0xFF9AA3BA);
                 meta.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11);
                 txt.addView(title);
                 txt.addView(meta);
@@ -367,7 +367,7 @@ public class MainActivity extends Activity {
         if (!anyGroup) {
             TextView empty = new TextView(this);
             empty.setText("这个分类下还没有游戏。把对应 ROM 拷进 Download 目录后点「刷新」。");
-            empty.setTextColor(0xFF8B93A7);
+            empty.setTextColor(0xFF9AA3BA);
             empty.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
             empty.setPadding(0, dp(6), 0, dp(6));
             gameList.addView(empty);
@@ -401,23 +401,23 @@ public class MainActivity extends Activity {
 
     private android.graphics.drawable.Drawable gameItemBg() {
         android.graphics.drawable.StateListDrawable d = new android.graphics.drawable.StateListDrawable();
-        // 遥控器聚焦：醒目粗亮边框 + 淡紫底
+        // 遥控器聚焦：醒目粗亮边框 + 深紫底
         android.graphics.drawable.GradientDrawable focused = new android.graphics.drawable.GradientDrawable();
-        focused.setColor(0xFFEEF2FF);
+        focused.setColor(0xFF2A3050);
         focused.setCornerRadius(dp(12));
-        focused.setStroke(dp(3), 0xFF4F46E5);
+        focused.setStroke(dp(3), 0xFF818CF8);
         d.addState(new int[]{android.R.attr.state_focused}, focused);
         // 按下态
         android.graphics.drawable.GradientDrawable pressed = new android.graphics.drawable.GradientDrawable();
-        pressed.setColor(0xFFC7D2FE);
+        pressed.setColor(0xFF373F6B);
         pressed.setCornerRadius(dp(12));
-        pressed.setStroke(dp(3), 0xFF4338CA);
+        pressed.setStroke(dp(3), 0xFF6366F1);
         d.addState(new int[]{android.R.attr.state_pressed}, pressed);
         // 默认
         android.graphics.drawable.GradientDrawable normal = new android.graphics.drawable.GradientDrawable();
-        normal.setColor(0xFFFFFFFF);
+        normal.setColor(0xFF222940);
         normal.setCornerRadius(dp(12));
-        normal.setStroke(dp(1), 0xFFE5E7EB);
+        normal.setStroke(dp(1), 0xFF323B57);
         d.addState(new int[]{}, normal);
         return d;
     }
