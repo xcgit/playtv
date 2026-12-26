@@ -2,6 +2,7 @@ package com.ajidou.projectorassistant;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -47,21 +48,121 @@ public class EmulatorActivity extends Activity {
     private static final int PANEL_PAD = 0, PANEL_SAVE = 1, PANEL_FILTER = 2, PANEL_SPEED = 3, PANEL_TOOL = 4;
     private static final int AUTOSAVE_INTERVAL = 15000; // 15s，更及时地自动保存
 
-    // GBA key labels in display order; values are MgbaCore key indices
-    private static final String[] GBA_LABELS = {"A", "B", "L", "R", "START", "SELECT", "↑", "↓", "←", "→"};
+    // GBA key labels in display order; values are MgbaCore key indices.
+    // 末尾 X/Y 为扩展逻辑位（PSP △/□、NDS X/Y），实体手柄右四键映射需要。
+    private static final String[] GBA_LABELS = {"A", "B", "L", "R", "START", "SELECT", "↑", "↓", "←", "→", "X", "Y"};
     private static final int[] GBA_IDX = {
             MgbaCore.KEY_A, MgbaCore.KEY_B, MgbaCore.KEY_L, MgbaCore.KEY_R,
             MgbaCore.KEY_START, MgbaCore.KEY_SELECT, MgbaCore.KEY_UP, MgbaCore.KEY_DOWN,
-            MgbaCore.KEY_LEFT, MgbaCore.KEY_RIGHT
+            MgbaCore.KEY_LEFT, MgbaCore.KEY_RIGHT, MgbaCore.KEY_X, MgbaCore.KEY_Y
     };
 
-    // 实体手柄按键回显（供浏览器手机手柄页实时显示，核对“实体键 → 模拟器键”映射）
+    // 实体手柄按键回显（供浏览器「映射」页实时显示，核对“实体键 → 模拟器键”映射）
     private static volatile String sHwLast = "";
     private static volatile int sHwLastBit = 0;
     private static volatile long sHwLastAt = 0L;
+    private static volatile String sHwRaw = "";
+    private static volatile long sHwRawAt = 0L;
+    private static volatile boolean sGameOn = false;
+    // 网页「按键检测」：检测期间实体键只回显、不发送给模拟器（3.5 秒无心跳自动失效，防卡死）
+    private static volatile boolean sHwTest = false;
+    private static volatile long sHwTestAt = 0L;
+    private static volatile EmulatorActivity sActive = null;
     public static String getHwLast() { return sHwLast; }
     public static int getHwLastBit() { return sHwLastBit; }
     public static long getHwLastAt() { return sHwLastAt; }
+    public static String getHwRaw() { return sHwRaw; }
+    public static long getHwRawAt() { return sHwRawAt; }
+    public static boolean isGameOn() { return sGameOn; }
+
+    public static boolean isHwTest() {
+        if (sHwTest && System.currentTimeMillis() - sHwTestAt > 3500L) sHwTest = false;
+        return sHwTest;
+    }
+
+    public static boolean isPadTest() {
+        EmulatorActivity a = sActive;
+        return isHwTest() || (a != null && a.testMode);
+    }
+
+    /** 网页映射页开启/关闭「按键检测」：开启后按键只记录回显，不再控制游戏 */
+    public static void setHwTest(final boolean on) {
+        sHwTest = on;
+        sHwTestAt = on ? System.currentTimeMillis() : 0L;
+        final EmulatorActivity a = sActive;
+        if (a != null) {
+            a.handler.post(() -> {
+                if (on) a.releaseAllKeys();
+            });
+        }
+    }
+
+    public static boolean isPadKeyEvent(KeyEvent ev) {
+        return ev != null && isPadKey(ev.getKeyCode(), ev.getSource());
+    }
+
+    /** 事件是否来自实体手柄/摇杆（部分手柄 source 不带宽 GAMEPAD 位，用按键码兜底） */
+    private static boolean isPadKey(int kc, int src) {
+        return (src & (InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_JOYSTICK)) != 0
+                || KeyEvent.isGamepadButton(kc);
+    }
+
+    /** 逻辑键位在屏幕/回显上的名字：PSP/PS1 用 ○ × △ □，其余用 A/B/X/Y */
+    static String hwLabel(String plat, int idx) {
+        boolean psp = "psp".equals(plat) || "ps1".equals(plat);
+        if (psp) {
+            switch (idx) {
+                case 0: return "○";
+                case 1: return "×";
+                case 10: return "△";
+                case 11: return "□";
+            }
+        }
+        if (idx >= 0 && idx < GBA_LABELS.length) return GBA_LABELS[idx];
+        return "?";
+    }
+
+    /** 实体手柄四键（右四键）默认映射：A→下/×/B，B→右/○/A，X→左/□/Y，Y→上/△/X（位置一一对应） */
+    private static int defaultPadIndex(int kc, boolean fourFace) {
+        switch (kc) {
+            case KeyEvent.KEYCODE_BUTTON_A: return 1;
+            case KeyEvent.KEYCODE_BUTTON_B: return 0;
+            case KeyEvent.KEYCODE_BUTTON_X: return fourFace ? 11 : 0;
+            case KeyEvent.KEYCODE_BUTTON_Y: return fourFace ? 10 : 1;
+            case KeyEvent.KEYCODE_BUTTON_L1: return 2;
+            case KeyEvent.KEYCODE_BUTTON_R1: return 3;
+            case KeyEvent.KEYCODE_BUTTON_START: return 4;
+            case KeyEvent.KEYCODE_BUTTON_SELECT: return 5;
+            case KeyEvent.KEYCODE_DPAD_UP: return 6;
+            case KeyEvent.KEYCODE_DPAD_DOWN: return 7;
+            case KeyEvent.KEYCODE_DPAD_LEFT: return 8;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return 9;
+            case KeyEvent.KEYCODE_BUTTON_THUMBL: return 5;
+            case KeyEvent.KEYCODE_BUTTON_THUMBR: return 4;
+            default: return -1;
+        }
+    }
+
+    /** 投影仪助手首页等非游戏界面前台时也采集实体手柄按键，映射页无需进游戏也能核对 */
+    public static void probePadKey(Context ctx, KeyEvent ev) {
+        if (ev == null || ev.getAction() != KeyEvent.ACTION_DOWN) return;
+        int kc = ev.getKeyCode();
+        int src = ev.getSource();
+        if (!isPadKey(kc, src)) return;
+        String plat = "gba";
+        try {
+            plat = ctx.getSharedPreferences("emu", Context.MODE_PRIVATE).getString("curPlatform", "gba");
+        } catch (Throwable ignore) {}
+        boolean fourFace = "psp".equals(plat) || "ps1".equals(plat) || "nds".equals(plat);
+        int idx = defaultPadIndex(kc, fourFace);
+        long now = System.currentTimeMillis();
+        String mapped = idx >= 0 ? hwLabel(plat, idx) : "未映射";
+        sHwRaw = keyName(kc) + "(kc=" + kc + ",src=0x" + Integer.toHexString(src) + ") → " + mapped;
+        sHwRawAt = now;
+        sHwLast = keyName(kc) + " → " + mapped;
+        sHwLastBit = (idx >= 0 && idx < GBA_IDX.length) ? MgbaCore.key(GBA_IDX[idx]) : 0;
+        sHwLastAt = now;
+    }
 
     private SurfaceView glView;
     private EmuRenderer renderer;
@@ -104,6 +205,9 @@ public class EmulatorActivity extends Activity {
         super.onCreate(savedInstanceState);
         // 模拟器运行期间保持屏幕常亮，防止投影仪因息屏/超时自动关机
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        sGameOn = false;
+        sActive = this;
+        sHwTest = false; sHwTestAt = 0L;
         romPath = getIntent().getStringExtra("rom");
         if (romPath == null || !new File(romPath).isFile()) {
             Toast.makeText(this, "游戏文件不存在", Toast.LENGTH_SHORT).show();
@@ -158,6 +262,7 @@ public class EmulatorActivity extends Activity {
             finish();
             return;
         }
+        sGameOn = true;
         // 记录当前游戏 baseName，供手机端 HTTP 存档/读档 API 定位存档文件
         curPlatform = platformOf(romPath);
         prefs.edit().putString("curBase", baseName).putString("curPlatform", curPlatform).apply();
@@ -261,11 +366,13 @@ public class EmulatorActivity extends Activity {
         }
         showPad = prefs.getBoolean("showPad", true);
         keyMap = new SparseIntArray();
-        // defaults
-        keyMap.put(KeyEvent.KEYCODE_BUTTON_A, 1);   // Xbox A -> GBA B
-        keyMap.put(KeyEvent.KEYCODE_BUTTON_B, 0);   // Xbox B -> GBA A
-        keyMap.put(KeyEvent.KEYCODE_BUTTON_X, 0);
-        keyMap.put(KeyEvent.KEYCODE_BUTTON_Y, 1);
+        // 实体手柄右四键（Xbox 布局）按位置对应：A(下)->B/×，B(右)->A/○，X(左)->Y/□，Y(上)->X/△
+        // GBA 只有两键，X/Y 继续兼容映射到 A/B
+        boolean fourFace = "psp".equals(curPlatform) || "ps1".equals(curPlatform) || "nds".equals(curPlatform);
+        keyMap.put(KeyEvent.KEYCODE_BUTTON_A, 1);
+        keyMap.put(KeyEvent.KEYCODE_BUTTON_B, 0);
+        keyMap.put(KeyEvent.KEYCODE_BUTTON_X, fourFace ? 11 : 0);
+        keyMap.put(KeyEvent.KEYCODE_BUTTON_Y, fourFace ? 10 : 1);
         keyMap.put(KeyEvent.KEYCODE_BUTTON_L1, 2);
         keyMap.put(KeyEvent.KEYCODE_BUTTON_R1, 3);
         keyMap.put(KeyEvent.KEYCODE_BUTTON_START, 4);
@@ -294,6 +401,13 @@ public class EmulatorActivity extends Activity {
                     keyMap.put(kc, (Integer) e.getValue());
                 } catch (Exception ignored) { }
             }
+        }
+        // v7.24 迁移：旧版把实体 X/Y 固定映射成 A/B，PSP/NDS 的 △/□（或 X/Y）永远按不到。
+        // 仅在保存值仍是旧默认值时替换，保留用户自己改绑的键。
+        if (fourFace && prefs.getInt("kmver", 1) < 2) {
+            if (keyMap.get(KeyEvent.KEYCODE_BUTTON_X, -1) == 0) keyMap.put(KeyEvent.KEYCODE_BUTTON_X, 11);
+            if (keyMap.get(KeyEvent.KEYCODE_BUTTON_Y, -1) == 1) keyMap.put(KeyEvent.KEYCODE_BUTTON_Y, 10);
+            prefs.edit().putInt("kmver", 2).apply();
         }
     }
 
@@ -458,6 +572,7 @@ public class EmulatorActivity extends Activity {
                     switch (ev.getAction()) {
                         case MotionEvent.ACTION_DOWN:
                         case MotionEvent.ACTION_MOVE: {
+                            if (testMode || isHwTest()) return true; // 按键检测中不控制游戏
                             dragging = true;
                             float dx = ev.getX() - cx, dy = ev.getY() - cy;
                             float dist = (float) Math.sqrt(dx * dx + dy * dy);
@@ -584,6 +699,7 @@ public class EmulatorActivity extends Activity {
         if (keyIndex >= 0) {
             final int bit = MgbaCore.key(keyIndex);
             b.setOnTouchListener((v, ev) -> {
+                if (testMode || isHwTest()) return true; // 按键检测中不控制游戏
                 switch (ev.getAction()) {
                     case MotionEvent.ACTION_DOWN: keys |= bit; break;
                     case MotionEvent.ACTION_UP:
@@ -832,7 +948,7 @@ public class EmulatorActivity extends Activity {
         testRow.setPadding(dp(12), dp(8), dp(8), dp(8));
         TextView testLabel = new TextView(this);
         String testStatus = testMode
-                ? (testedIdx >= 0 ? "检测到：" + GBA_LABELS[testedIdx] + " ← " + testedKeyName : "按键测试开启，请按手柄/键盘…")
+                ? (testedIdx >= 0 ? "检测到：" + hwLabel(curPlatform, testedIdx) + " ← " + testedKeyName : "按键测试开启，请按手柄/键盘…")
                 : "按键测试：关闭";
         testLabel.setText(testStatus);
         testLabel.setTextColor(testMode
@@ -851,7 +967,7 @@ public class EmulatorActivity extends Activity {
             testMode = !testMode;
             testedIdx = -1;
             testedKeyName = "";
-            if (!testMode) releaseAllKeys();
+            releaseAllKeys(); // 进入/退出测试都清空，测试期间不向游戏发送按键
             refreshPanel();
         });
         testRow.addView(testLabel);
@@ -1000,7 +1116,7 @@ public class EmulatorActivity extends Activity {
         row.setLayoutParams(lp);
 
         TextView name = new TextView(this);
-        name.setText("GBA " + GBA_LABELS[gbaIdx]);
+        name.setText(hwLabel(curPlatform, gbaIdx));
         name.setTextColor(Color.parseColor("#2A2B36"));
         name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         name.setLayoutParams(new LinearLayout.LayoutParams(0,
@@ -1033,7 +1149,7 @@ public class EmulatorActivity extends Activity {
         return "未绑定";
     }
 
-    private String keyName(int kc) {
+    private static String keyName(int kc) {
         switch (kc) {
             case KeyEvent.KEYCODE_BUTTON_A: return "A键";
             case KeyEvent.KEYCODE_BUTTON_B: return "B键";
@@ -1763,17 +1879,37 @@ public class EmulatorActivity extends Activity {
             refreshPanel();
             return true;
         }
-        // 按键测试模式：任意键实时高亮对应 GBA 键位
-        if (testMode && kc != KeyEvent.KEYCODE_BACK) {
-            int mapped = keyMap.get(kc, -1);
-            if (down) {
-                testedIdx = mapped;
-                testedKeyName = keyName(kc);
-            } else {
-                // 只有松开的是当前高亮键才清除
-                if (mapped == testedIdx) { testedIdx = -1; testedKeyName = ""; }
+        int idx = keyMap.get(kc, -1);
+        int src = event.getSource();
+        boolean fromPad = isPadKey(kc, src);
+        if (down) {
+            String mapped = idx >= 0 ? hwLabel(curPlatform, idx) : "未映射";
+            long now = System.currentTimeMillis();
+            // 原始按键记录（含 source/keycode，用于排查手柄按键码不识别或 source 异常）
+            sHwRaw = keyName(kc) + "(kc=" + kc + ",src=0x" + Integer.toHexString(src) + ") → " + mapped;
+            sHwRawAt = now;
+            if (fromPad) {
+                sHwLast = keyName(kc) + " → " + mapped;
+                sHwLastBit = (idx >= 0 && idx < GBA_IDX.length) ? MgbaCore.key(GBA_IDX[idx]) : 0;
+                sHwLastAt = now;
             }
-            updateTestDisplay();
+        }
+        // 按键测试（本机测试面板）或网页「按键检测」期间：只记录回显/高亮，绝不向游戏发送输入
+        boolean padTest = testMode || isHwTest();
+        if (padTest && kc != KeyEvent.KEYCODE_BACK) {
+            if (testMode) {
+                if (down) {
+                    testedIdx = idx;
+                    testedKeyName = keyName(kc);
+                } else {
+                    if (idx == testedIdx) { testedIdx = -1; testedKeyName = ""; }
+                }
+                updateTestDisplay();
+            }
+            if (idx >= 0 && idx < GBA_IDX.length) {
+                int bit = MgbaCore.key(GBA_IDX[idx]);
+                if (down) keys &= ~bit; // 检测模式不发送，顺手清掉可能残留的按键位
+            }
             return true;
         }
         if (kc == KeyEvent.KEYCODE_BACK) {
@@ -1786,21 +1922,21 @@ public class EmulatorActivity extends Activity {
                     .show();
             return true;
         }
-        int idx = keyMap.get(kc, -1);
-        int src = event.getSource();
-        boolean fromPad = ((src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD)
-                || ((src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK);
-        if (fromPad && down) {
-            String mapped = (idx >= 0 && idx < GBA_LABELS.length) ? GBA_LABELS[idx] : "未映射";
-            sHwLast = keyName(kc) + " → " + mapped;
-            sHwLastBit = (idx >= 0 && idx < GBA_IDX.length) ? MgbaCore.key(GBA_IDX[idx]) : 0;
-            sHwLastAt = System.currentTimeMillis();
-        }
         if (idx < 0) return super.dispatchKeyEvent(event);
         int bit = MgbaCore.key(GBA_IDX[idx]);
         if (down) keys |= bit; else keys &= ~bit;
         MgbaCore.nativeSetKeys(keys);
         return true;
+    }
+
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        // 按键检测期间吞掉手柄摇杆/扳机等轴输入，避免仍控制游戏
+        if ((testMode || isHwTest())
+                && (event.getSource() & (InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD)) != 0) {
+            return true;
+        }
+        return super.onGenericMotionEvent(event);
     }
 
     @Override
@@ -1833,6 +1969,9 @@ public class EmulatorActivity extends Activity {
         }
         if (renderer != null) { EmuRenderer.detach(renderer); renderer.stop(); renderer.stopAudio(); }
         MgbaCore.nativeDeinit();
+        sGameOn = false;
+        if (sActive == this) sActive = null;
         sHwLast = ""; sHwLastBit = 0; sHwLastAt = 0L;
+        sHwRaw = ""; sHwRawAt = 0L;
     }
 }
