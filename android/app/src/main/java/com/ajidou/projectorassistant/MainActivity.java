@@ -69,11 +69,6 @@ public class MainActivity extends Activity {
     public boolean dispatchKeyEvent(KeyEvent event) {
         // 首页/映射核对：投影仪停在助手界面时也记录实体手柄按键（映射回显不只在游戏内生效）
         EmulatorActivity.probePadKey(this, event);
-        // 手机映射页「按键检测」期间：实体手柄按键只回显，不再控制投影仪界面
-        if (EmulatorActivity.isHwTest() && event.getKeyCode() != KeyEvent.KEYCODE_BACK
-                && EmulatorActivity.isPadKeyEvent(event)) {
-            return true;
-        }
         return super.dispatchKeyEvent(event);
     }
 

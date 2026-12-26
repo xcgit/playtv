@@ -55,7 +55,6 @@
 - **手机当手柄**：画面 MJPEG 推流到手机，手机虚拟按键投射到投影仪；投影仪端自动隐藏虚拟键
 - **按需手机预览**：仅在浏览器打开手机手柄页观看时才回读画面推流，无人观看零回读/零编码开销，游戏保持 60fps
 - **实体手柄映射反馈**：手机浏览器「🎯 映射」页实时显示实体手柄「实体键 → 模拟器键」并高亮对应键位，便于核对映射（仅打开该页时轮询）
-- **实体手柄按键检测**：映射页默认开启「按键检测」，检测期间实体手柄按键只回显/高亮，不向游戏发送（不再控制投影仪界面）；点按钮可切换，离开页面/3.5 秒无心跳自动恢复控制
 - **模拟器防息屏**（`FLAG_KEEP_SCREEN_ON`）
 - 遥控器支持：通过无障碍服务（`RemoteService`）实现按键映射
 
@@ -70,7 +69,7 @@
 ```
 .
 ├── projector_assistant.py          # Python 版服务（FastAPI，端口 8899）
-├── 投影仪助手.apk                   # 预编译安装包（v7.25 / versionCode 86）
+├── 投影仪助手.apk                   # 预编译安装包（v7.24 / versionCode 85）
 └── android/                        # Android 工程
     ├── app/
     │   ├── build.gradle            # 构建配置（SDK 34，arm64-v8a / armeabi-v7a）
@@ -190,7 +189,6 @@ python projector_assistant.py
 
 ## 版本
 
-- **v7.25**（versionCode 86）：新增「按键检测」锁定——映射页检测期间实体手柄按键只回显不控制游戏（`/api/emulator/hwtest`，`/api/emulator/status` 新增 `hwtest` / `padtest`），本机按键测试同样只回显不发送，离开页面或超时自动恢复。
 - **v7.24**（versionCode 85）：修正实体手柄右四键在 PSP/PS1/NDS 下的映射（X→X/□、Y→Y/△，旧版 X/Y 被固定映射成 A/B 导致 △/□ 无反应），`/api/emulator/status` 新增 `hwraw` / `gameOn`，映射页按平台显示 ○×△□。
 - **v7.23**（versionCode 84）：修复 PSP 直出模式 `sig=11 addr=0x8` 崩溃；直出模式按需手机预览（native 回读 + JPEG 推流，无观看零开销）；模拟器防息屏；3D 质感手机手柄按键、竖屏 L/R 与十字键/右侧四键对齐；新增独立「实体手柄映射反馈」页（`/api/emulator/status` 新增 `hwkeys` / `hwlast` / `hwlastBit`）；补充 `armeabi-v7a` 预编译核心。
 - **v5.0**（versionCode 41）：GBA/PSP/PS1/NDS 多平台、网页文件传输与遥控器、清晰度/CRT/旋转/震动/60fps、按平台自动适配按键。

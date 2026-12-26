@@ -337,8 +337,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
 .pm-hero.off .pm-last{color:#64748B}
 .pm-hero.bad .pm-last{color:#991B1B}
 .pm-sub{font-size:11px;color:#64748B;margin-top:8px;line-height:1.6}
-.pm-testbtn{display:block;width:100%;margin-top:12px;padding:10px 12px;border-radius:10px;font-size:12px;font-weight:800;border:1px dashed #93C5FD;background:#EFF6FF;color:#1D4ED8}
-.pm-testbtn.on{background:#065F46;border:1px solid #065F46;color:#fff}
 .pm-grid-title{font-size:12px;font-weight:800;color:#6B7280;margin:12px 18px 6px}
 .pm-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;padding:0 16px}
 .pm-key{background:#fff;border:1px solid #E5E7EB;border-radius:9px;padding:5px 2px;text-align:center;box-shadow:0 1px 2px rgba(0,0,0,.04);transition:background .08s,box-shadow .08s}
@@ -504,7 +502,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
         <div class="pm-status" id="pmState"><i></i>等待实体手柄按键…</div>
         <div class="pm-last" id="pmLast">—</div>
         <div class="pm-sub" id="pmSub">在投影仪上按实体手柄任意键，这里会实时显示“实体键 → 模拟器键”并高亮对应键位。</div>
-        <button class="pm-testbtn on" id="pmTest" data-act="padmap-test">⏸ 按键检测中：按键只回显、不控制游戏（点此恢复）</button>
       </div>
       <div class="pm-grid-title">当前按住的映射键位（绿=按住，橙=最近一次）</div>
       <div class="pm-grid" id="pmGrid"></div>
@@ -1019,7 +1016,6 @@ const PadMapCtl=(()=>{
     {bit:13,label:'R2'}
   ];
   let want=false, timer=null, busy=false, plat='gba', lastTxt='', currentLast='', hwNow=0, lastBit=0, hist=[], pads=[], padCount=-1, gameOn=true;
-  let detectOn=true, lastPostAt=0, posting=false, hwtestSeen=null;
   function labelFor(t){
     if(t.label)return t.label;
     if(plat==='psp'||plat==='ps1')return t.psp;
@@ -1053,8 +1049,7 @@ const PadMapCtl=(()=>{
     else state.innerHTML='<i></i>等待实体手柄按键…';
     big.textContent=last||(hw?hwNames(hw):'—');
     let tip='';
-    const lockTip=detectOn?'🔒 按键检测中：实体键只回显，不会控制游戏。':'';
-    if(hw&&last)tip=(lockTip?lockTip+' ':'')+'当前按住：'+hwNames(hw)+'；最近按键保留 5 秒，方便核对映射。';
+    if(hw&&last)tip='当前按住：'+hwNames(hw)+'；最近按键保留 5 秒，方便核对映射。';
     else if(hw)tip='当前按住：'+hwNames(hw);
     else if(last)tip='在投影仪上继续按实体手柄按键即可核对下一个；超过 5 秒未按键将恢复等待。';
     else if(off)tip='实体键只在游戏内（或投影仪助手界面）被接收：请先在投影仪上打开游戏（如 PSP 游戏），再按实体手柄任意键。';
@@ -1083,8 +1078,6 @@ const PadMapCtl=(()=>{
       const r=await api('GET','/api/emulator/status');
       if(r.platform)plat=r.platform;
       gameOn=(r.gameOn!==false);
-      if(r.hwtest!==undefined)hwtestSeen=!!r.hwtest;
-      if(detectOn)pushDetect(true);
       const hw=r.hwkeys||0,last=r.hwlast||'',lb=r.hwlastBit||0;
       if(last&&last!==lastTxt){
         lastTxt=last;
@@ -1097,53 +1090,24 @@ const PadMapCtl=(()=>{
       const st=$('pmState');if(st)st.innerHTML='<i></i>连接投影仪失败，重试中…';
     }finally{busy=false;}
   }
-  function renderTestBtn(){
-    const b=$('pmTest');if(!b)return;
-    b.classList.toggle('on',detectOn);
-    b.textContent=detectOn?'⏸ 按键检测中：按键只回显、不控制游戏（点此恢复）':'▶ 开始按键检测（不控制游戏）';
-  }
-  function pushDetect(on){
-    const now=Date.now();
-    if(on && now-lastPostAt<1100 && hwtestSeen===true) return; // 心跳节流
-    if(posting) return;
-    posting=true;lastPostAt=now;
-    api('POST','/api/emulator/hwtest?on='+(on?'1':'0')).then(()=>{hwtestSeen=on;}).catch(()=>{}).then(()=>{posting=false;});
-  }
   function sync(){
     const should=want&&!document.hidden;
     if(should&&!timer){
       timer=setInterval(tick,300);
       refresh();
       tick();
-      if(detectOn){lastPostAt=0;pushDetect(true);}
     }else if(!should&&timer){
       clearInterval(timer);timer=null;
-      posting=false;pushDetect(false);
-    }else if(!should&&want===false&&hwtestSeen===true){
-      pushDetect(false);
     }
   }
   function onTab(on){
     want=!!on;
-    if(want){
-      detectOn=true;hwtestSeen=null;lastPostAt=0;
-      renderTestBtn();renderPads();renderHist();if(!timer)renderState(0,'',0);
-    }
+    if(want){renderPads();renderHist();if(!timer)renderState(0,'',0);}
     sync();
-  }
-  function toggleTest(){
-    detectOn=!detectOn;
-    renderTestBtn();
-    if(detectOn){hwtestSeen=null;lastPostAt=0;}
-    pushDetect(detectOn);
-    renderState(hwNow,currentLast,lastBit);
   }
   function clear(){hist=[];lastTxt=currentLast;renderHist();}
   document.addEventListener('visibilitychange',sync);
-  window.addEventListener('pagehide',function(){
-    if(detectOn&&timer){try{fetch('/api/emulator/hwtest?on=0',{method:'POST',keepalive:true});}catch(e){}}
-  });
-  return {onTab,clear,refresh,toggleTest};
+  return {onTab,clear,refresh};
 })();
 
 /* ===== 倍速选择浮层 ===== */
@@ -1669,7 +1633,6 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
   else if(act==='pad-close'){PadCtl.close();}
   else if(act==='open-padmap'){switchTab('padmap');}
   else if(act==='padmap-clear'){PadMapCtl.clear();}
-  else if(act==='padmap-test'){PadMapCtl.toggleTest();}
   else if(act==='padmap-refresh'){PadMapCtl.refresh();}
   else if(act==='speed-cancel'){SpeedPicker.close();}
   else if(act==='fps-cancel'){FpsPicker.close();}

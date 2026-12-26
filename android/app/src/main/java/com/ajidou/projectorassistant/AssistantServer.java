@@ -201,12 +201,6 @@ public class AssistantServer extends NanoHTTPD {
             if (uri.equals("/api/emulator/status") && method == Method.GET) {
                 return json(emulatorStatusJson());
             }
-            if (uri.equals("/api/emulator/hwtest") && method == Method.POST) {
-                String v = session.getParms().get("on");
-                boolean on = v == null || (!"0".equals(v) && !"false".equalsIgnoreCase(v));
-                EmulatorActivity.setHwTest(on);
-                return json("{\"ok\":true,\"hwtest\":" + on + "}");
-            }
             if (uri.equals("/api/emulator/running") && method == Method.GET) {
                 return json("{\"running\":" + FrameCache.isRunning() + "}");
             }
@@ -1358,7 +1352,6 @@ public class AssistantServer extends NanoHTTPD {
         int hwLastBit = 0;
         String hwRaw = "";
         boolean gameOn = false;
-        boolean hwTest = false, padTest = false;
         try {
             long nowMs = System.currentTimeMillis();
             long hwAt = EmulatorActivity.getHwLastAt();
@@ -1369,8 +1362,6 @@ public class AssistantServer extends NanoHTTPD {
             long rawAt = EmulatorActivity.getHwRawAt();
             if (rawAt > 0 && nowMs - rawAt < 5000) hwRaw = EmulatorActivity.getHwRaw();
             gameOn = EmulatorActivity.isGameOn();
-            hwTest = EmulatorActivity.isHwTest();
-            padTest = EmulatorActivity.isPadTest();
         } catch (Throwable ignore) {}
         return "{\"installed\":" + installed
                 + ",\"package\":" + quote(MYBOY_PKG)
@@ -1386,8 +1377,6 @@ public class AssistantServer extends NanoHTTPD {
                 + ",\"hwlastBit\":" + hwLastBit
                 + ",\"hwraw\":" + quote(hwRaw)
                 + ",\"gameOn\":" + gameOn
-                + ",\"hwtest\":" + hwTest
-                + ",\"padtest\":" + padTest
                 + ",\"crash\":" + quote(crash)
                 + ",\"corelog\":" + quote(corelog) + "}";
     }

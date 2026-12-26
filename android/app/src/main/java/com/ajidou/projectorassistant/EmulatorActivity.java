@@ -64,42 +64,12 @@ public class EmulatorActivity extends Activity {
     private static volatile String sHwRaw = "";
     private static volatile long sHwRawAt = 0L;
     private static volatile boolean sGameOn = false;
-    // 网页「按键检测」：检测期间实体键只回显、不发送给模拟器（3.5 秒无心跳自动失效，防卡死）
-    private static volatile boolean sHwTest = false;
-    private static volatile long sHwTestAt = 0L;
-    private static volatile EmulatorActivity sActive = null;
     public static String getHwLast() { return sHwLast; }
     public static int getHwLastBit() { return sHwLastBit; }
     public static long getHwLastAt() { return sHwLastAt; }
     public static String getHwRaw() { return sHwRaw; }
     public static long getHwRawAt() { return sHwRawAt; }
     public static boolean isGameOn() { return sGameOn; }
-
-    public static boolean isHwTest() {
-        if (sHwTest && System.currentTimeMillis() - sHwTestAt > 3500L) sHwTest = false;
-        return sHwTest;
-    }
-
-    public static boolean isPadTest() {
-        EmulatorActivity a = sActive;
-        return isHwTest() || (a != null && a.testMode);
-    }
-
-    /** 网页映射页开启/关闭「按键检测」：开启后按键只记录回显，不再控制游戏 */
-    public static void setHwTest(final boolean on) {
-        sHwTest = on;
-        sHwTestAt = on ? System.currentTimeMillis() : 0L;
-        final EmulatorActivity a = sActive;
-        if (a != null) {
-            a.handler.post(() -> {
-                if (on) a.releaseAllKeys();
-            });
-        }
-    }
-
-    public static boolean isPadKeyEvent(KeyEvent ev) {
-        return ev != null && isPadKey(ev.getKeyCode(), ev.getSource());
-    }
 
     /** 事件是否来自实体手柄/摇杆（部分手柄 source 不带宽 GAMEPAD 位，用按键码兜底） */
     private static boolean isPadKey(int kc, int src) {
@@ -206,8 +176,6 @@ public class EmulatorActivity extends Activity {
         // 模拟器运行期间保持屏幕常亮，防止投影仪因息屏/超时自动关机
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         sGameOn = false;
-        sActive = this;
-        sHwTest = false; sHwTestAt = 0L;
         romPath = getIntent().getStringExtra("rom");
         if (romPath == null || !new File(romPath).isFile()) {
             Toast.makeText(this, "游戏文件不存在", Toast.LENGTH_SHORT).show();
@@ -572,7 +540,6 @@ public class EmulatorActivity extends Activity {
                     switch (ev.getAction()) {
                         case MotionEvent.ACTION_DOWN:
                         case MotionEvent.ACTION_MOVE: {
-                            if (testMode || isHwTest()) return true; // 按键检测中不控制游戏
                             dragging = true;
                             float dx = ev.getX() - cx, dy = ev.getY() - cy;
                             float dist = (float) Math.sqrt(dx * dx + dy * dy);
@@ -699,7 +666,6 @@ public class EmulatorActivity extends Activity {
         if (keyIndex >= 0) {
             final int bit = MgbaCore.key(keyIndex);
             b.setOnTouchListener((v, ev) -> {
-                if (testMode || isHwTest()) return true; // 按键检测中不控制游戏
                 switch (ev.getAction()) {
                     case MotionEvent.ACTION_DOWN: keys |= bit; break;
                     case MotionEvent.ACTION_UP:
@@ -967,7 +933,7 @@ public class EmulatorActivity extends Activity {
             testMode = !testMode;
             testedIdx = -1;
             testedKeyName = "";
-            releaseAllKeys(); // 进入/退出测试都清空，测试期间不向游戏发送按键
+            if (!testMode) releaseAllKeys();
             refreshPanel();
         });
         testRow.addView(testLabel);
@@ -1894,22 +1860,17 @@ public class EmulatorActivity extends Activity {
                 sHwLastAt = now;
             }
         }
-        // 按键测试（本机测试面板）或网页「按键检测」期间：只记录回显/高亮，绝不向游戏发送输入
-        boolean padTest = testMode || isHwTest();
-        if (padTest && kc != KeyEvent.KEYCODE_BACK) {
-            if (testMode) {
-                if (down) {
-                    testedIdx = idx;
-                    testedKeyName = keyName(kc);
-                } else {
-                    if (idx == testedIdx) { testedIdx = -1; testedKeyName = ""; }
-                }
-                updateTestDisplay();
+        // 按键测试模式：任意键实时高亮对应 GBA 键位
+        if (testMode && kc != KeyEvent.KEYCODE_BACK) {
+            int mapped = keyMap.get(kc, -1);
+            if (down) {
+                testedIdx = mapped;
+                testedKeyName = keyName(kc);
+            } else {
+                // 只有松开的是当前高亮键才清除
+                if (mapped == testedIdx) { testedIdx = -1; testedKeyName = ""; }
             }
-            if (idx >= 0 && idx < GBA_IDX.length) {
-                int bit = MgbaCore.key(GBA_IDX[idx]);
-                if (down) keys &= ~bit; // 检测模式不发送，顺手清掉可能残留的按键位
-            }
+            updateTestDisplay();
             return true;
         }
         if (kc == KeyEvent.KEYCODE_BACK) {
@@ -1927,16 +1888,6 @@ public class EmulatorActivity extends Activity {
         if (down) keys |= bit; else keys &= ~bit;
         MgbaCore.nativeSetKeys(keys);
         return true;
-    }
-
-    @Override
-    public boolean onGenericMotionEvent(MotionEvent event) {
-        // 按键检测期间吞掉手柄摇杆/扳机等轴输入，避免仍控制游戏
-        if ((testMode || isHwTest())
-                && (event.getSource() & (InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD)) != 0) {
-            return true;
-        }
-        return super.onGenericMotionEvent(event);
     }
 
     @Override
@@ -1970,7 +1921,6 @@ public class EmulatorActivity extends Activity {
         if (renderer != null) { EmuRenderer.detach(renderer); renderer.stop(); renderer.stopAudio(); }
         MgbaCore.nativeDeinit();
         sGameOn = false;
-        if (sActive == this) sActive = null;
         sHwLast = ""; sHwLastBit = 0; sHwLastAt = 0L;
         sHwRaw = ""; sHwRawAt = 0L;
     }
