@@ -6,6 +6,25 @@
 
 ---
 
+## 支持的投影仪（CPU / GPU）
+
+### 已实测设备
+
+| 投影仪 | CPU（SoC） | GPU | 系统 / 架构 | 实测结果 |
+|--------|------------|-----|-------------|----------|
+| 极米 NEW Z6X（GMUI） | MStar 6A848：4 核 64 位，2×Cortex-A73 1.5GHz + 2×Cortex-A53 1.45GHz | Arm Mali-G51 | Android 8.0（API 26），armeabi-v7a 32 位用户态，2GB RAM + 16GB ROM | GBA / PSP / PS1 / NDS 均正常；PSP 使用 GLES3 硬件直出约 60fps |
+
+> 该机 SoC 为 64 位，但 GMUI 系统运行 32 位用户态，因此实际加载的是 `armeabi-v7a` 核心（PSP 核心在 32 位下自动改用 IR JIT 并关闭 FastMemory）。
+
+### 通用要求
+
+- **系统**：Android 5.0+（`minSdk 21`），推荐 Android 8.0+（GMUI 等定制 TV 系统可用）
+- **CPU**：ARM 架构；APK 同时内置 `arm64-v8a` 与 `armeabi-v7a` 两套预编译核心，按系统用户态位数自动匹配
+- **GPU**：支持 OpenGL ES 2.0 / 3.0 的 Arm Mali 等移动 GPU（PSP / PS1 / NDS 的硬件渲染依赖 GLES；GLES 不可用时自动降级软件渲染，帧率会明显下降）
+- **其他 Android 投影仪 / 电视盒子**：只要满足上述条件即可安装运行，但未逐一实测；若换机后出现花屏或黑屏，可在游戏界面切换「软件兼容」重试
+
+---
+
 ## 功能特性
 
 ### 文件与应用管理
