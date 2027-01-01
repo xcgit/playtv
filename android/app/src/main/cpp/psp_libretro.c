@@ -126,6 +126,30 @@ static int sPerfMode = 0;
 static bool sN64Dynarec = true;
 static bool sN64Threaded = false;
 static bool sN64LowRes = false;
+// N64 上屏后处理参数（由 Java 的 nativePresent 每轮传入，blit 着色器使用）：
+//  filter: 0=清晰像素(最近邻) 其他=平滑(双线性)
+//  sharp : 清晰度增强 0关/1弱/2中/3强（对比度+饱和度+unsharp，与 EmuRenderer.applyEnhance 同公式）
+//  crt   : CRT 扫描线 0关/1弱/2中/3强
+//  rot   : 画面旋转 0/90/180/270（顺时针）
+static volatile int sDispFilter = 0;
+static volatile int sDispSharp = 2;
+static volatile int sDispCrt = 0;
+static volatile int sDispRot = 0;
+void psp_set_display_opts(int filter, int sharp, int crt, int rotation) {
+    sDispFilter = filter;
+    if (sharp < 0) sharp = 0;
+    if (sharp > 3) sharp = 3;
+    sDispSharp = sharp;
+    if (crt < 0) crt = 0;
+    if (crt > 3) crt = 3;
+    sDispCrt = crt;
+    rotation = ((rotation % 360) + 360) % 360;
+    if (rotation >= 315 || rotation < 45) rotation = 0;
+    else if (rotation < 135) rotation = 90;
+    else if (rotation < 225) rotation = 180;
+    else rotation = 270;
+    sDispRot = rotation;
+}
 // N64 SRAM/EEPROM/FlashRAM/Controller Pak（核心整体暴露为一个 save_memory_data 块）
 static void* sSramPtr = NULL;
 static size_t sSramLen = 0;
@@ -177,6 +201,12 @@ static struct {
     GLint blitPosLoc;
     GLint blitUvLoc;
     GLint blitTexLoc;
+    GLint blitTexelLoc;     // 1/纹理宽高（锐化采样邻域）
+    GLint blitSizeLoc;      // 纹理宽高（CRT 奇数行）
+    GLint blitSharpLoc;
+    GLint blitConLoc;
+    GLint blitSatLoc;
+    GLint blitCrtLoc;
     int winW, winH;         // 窗口 surface 尺寸
     struct retro_hw_render_callback cb;
     char renderer[128];
@@ -560,9 +590,36 @@ static bool blit_program_init(void) {
     static const char* VS =
         "attribute vec2 aPos; attribute vec2 aUv; varying vec2 vUv;\n"
         "void main(){ vUv=aUv; gl_Position=vec4(aPos,0.0,1.0); }\n";
+    // 片元着色器与 gba_gles.c 的 kFS 同公式（对应 EmuRenderer.applyEnhance / applyCrt）：
+    //   灰 = (77R+150G+29B)/256；对比度 / 饱和度拉伸；unsharp：v += (4v-四邻域和)*amt/400；
+    //   CRT 扫描线：游戏像素奇数行乘 dark 系数。旋转在顶点纹理坐标上完成，不进入片元。
     static const char* FS =
-        "precision mediump float; varying vec2 vUv; uniform sampler2D uTex;\n"
-        "void main(){ gl_FragColor=texture2D(uTex,vUv); }\n";
+        "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+        "precision highp float;\n"
+        "#else\n"
+        "precision mediump float;\n"
+        "#endif\n"
+        "varying vec2 vUv; uniform sampler2D uTex;\n"
+        "uniform vec2 uTexel; uniform vec2 uSize;\n"
+        "uniform float uSharp; uniform float uCon; uniform float uSat; uniform float uCrt;\n"
+        "void main(){\n"
+        "  vec3 col = texture2D(uTex, vUv).rgb;\n"
+        "  if (uSharp > 0.0) {\n"
+        "    float gray = dot(col, vec3(0.30078125, 0.5859375, 0.11328125));\n"
+        "    col = (col - 0.5) * uCon + 0.5;\n"
+        "    col = vec3(gray) + (col - vec3(gray)) * uSat;\n"
+        "    vec3 l = texture2D(uTex, vUv - vec2(uTexel.x, 0.0)).rgb;\n"
+        "    vec3 rr = texture2D(uTex, vUv + vec2(uTexel.x, 0.0)).rgb;\n"
+        "    vec3 u = texture2D(uTex, vUv - vec2(0.0, uTexel.y)).rgb;\n"
+        "    vec3 d = texture2D(uTex, vUv + vec2(0.0, uTexel.y)).rgb;\n"
+        "    col = col + (4.0 * col - (l + rr + u + d)) * uSharp;\n"
+        "  }\n"
+        "  if (uCrt > 0.0) {\n"
+        "    float row = floor(vUv.y * uSize.y);\n"
+        "    if (mod(row, 2.0) > 0.5) col *= uCrt;\n"
+        "  }\n"
+        "  gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);\n"
+        "}\n";
     GLuint vs = blit_compile(GL_VERTEX_SHADER, VS);
     GLuint fs = blit_compile(GL_FRAGMENT_SHADER, FS);
     if (!vs || !fs) { if (vs) glDeleteShader(vs); if (fs) glDeleteShader(fs); return false; }
@@ -577,6 +634,12 @@ static bool blit_program_init(void) {
     H.blitPosLoc = glGetAttribLocation(p, "aPos");
     H.blitUvLoc = glGetAttribLocation(p, "aUv");
     H.blitTexLoc = glGetUniformLocation(p, "uTex");
+    H.blitTexelLoc = glGetUniformLocation(p, "uTexel");
+    H.blitSizeLoc = glGetUniformLocation(p, "uSize");
+    H.blitSharpLoc = glGetUniformLocation(p, "uSharp");
+    H.blitConLoc = glGetUniformLocation(p, "uCon");
+    H.blitSatLoc = glGetUniformLocation(p, "uSat");
+    H.blitCrtLoc = glGetUniformLocation(p, "uCrt");
     return true;
 }
 static void fbo_release(void) {
@@ -616,11 +679,18 @@ static bool fbo_create(int w, int h) {
     return true;
 }
 // ---------- N64 帧边界：离屏 FBO → 窗口默认帧缓冲（全 GPU） ----------
-// 核心（GLideN64）把整帧渲染到桥提供的离屏 FBO(H.fbo)，这里用 blit 着色器把它按
-// 画面自身宽高比等比居中铺到窗口默认帧缓冲（全屏 SurfaceView 为 16:9 时 4:3 画面两侧留黑边），
-// 随后 eglSwapBuffers 上屏。全程 GPU，零 CPU 像素拷贝/回读。
+// 核心（GLideN64）把整帧渲染到桥提供的离屏 FBO(H.fbo)，这里用 blit 着色器做
+// 「旋转 + 清晰度增强/CRT + 等比居中」后铺到窗口默认帧缓冲（全屏 SurfaceView 为 16:9 时
+// 4:3 画面两侧留黑边；旋转 90/270 后按 3:4 重新居中），随后 eglSwapBuffers 上屏。
+// 全程 GPU，零 CPU 像素拷贝/回读；后处理公式与 gba_gles.c / EmuRenderer.applyEnhance 一致。
+// 注意贴图坐标约定：FBO 纹理 v=0 是 GL 底部（游戏画面底部），与 gba_gles 的 CPU 帧
+// （v=0 为顶部）相反，因此旋转映射的 v 轴要翻转。
 static void n64_blit_to_window(int ww, int wh) {
     if (ww <= 0 || wh <= 0 || H.fboW <= 0 || H.fboH <= 0) return;
+    int filter = sDispFilter;
+    int sharp = sDispSharp;
+    int crt = sDispCrt;
+    int rot = sDispRot;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_STENCIL_TEST);
@@ -632,8 +702,12 @@ static void n64_blit_to_window(int ww, int wh) {
     glViewport(0, 0, ww, wh);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
-    int dw = ww, dh = (int) ((long long) ww * H.fboH / H.fboW);
-    if (dh > wh) { dh = wh; dw = (int) ((long long) wh * H.fboW / H.fboH); }
+    // 目标矩形：按（旋转后的）画面宽高比等比适配窗口并居中
+    bool quarter = (rot == 90 || rot == 270);
+    double aspect = (double) H.fboW / (double) H.fboH;
+    if (quarter) aspect = 1.0 / aspect;
+    int dw = ww, dh = (int) ((double) ww / aspect + 0.5);
+    if (dh > wh) { dh = wh; dw = (int) ((double) wh * aspect + 0.5); }
     if (dw < 1) dw = 1;
     if (dh < 1) dh = 1;
     int dx = (ww - dw) / 2, dy = (wh - dh) / 2;
@@ -641,21 +715,46 @@ static void n64_blit_to_window(int ww, int wh) {
     glUseProgram(H.blitProg);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, H.fboTex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    // 清晰像素 = 最近邻；怀旧/平滑 = 双线性（FBO 纹理 NPOT，仅允许 CLAMP_TO_EDGE + 非 mip 过滤）
+    GLint tf = (filter == 0) ? GL_NEAREST : GL_LINEAR;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, tf);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, tf);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glUniform1i(H.blitTexLoc, 0);
-    static const GLfloat quad[] = {
-        -1.f, -1.f, 0.f, 0.f,
-         1.f, -1.f, 1.f, 0.f,
-        -1.f,  1.f, 0.f, 1.f,
-         1.f,  1.f, 1.f, 1.f,
+    // 清晰度增强 / CRT 档位系数与 gba_gles.c（EmuRenderer.applyEnhance）完全一致
+    static const float kAmt[4] = { 0.0f, 0.225f, 0.40f, 0.625f };   // amt/400
+    static const float kCon[4] = { 1.0f, 1.10f, 1.22f, 1.38f };
+    static const float kSat[4] = { 1.0f, 1.08f, 1.18f, 1.32f };
+    static const float kDark[4] = { 0.0f, 0.82f, 0.70f, 0.58f };
+    glUniform2f(H.blitTexelLoc, 1.f / (float) H.fboW, 1.f / (float) H.fboH);
+    glUniform2f(H.blitSizeLoc, (float) H.fboW, (float) H.fboH);
+    glUniform1f(H.blitSharpLoc, kAmt[sharp]);
+    glUniform1f(H.blitConLoc, kCon[sharp]);
+    glUniform1f(H.blitSatLoc, kSat[sharp]);
+    glUniform1f(H.blitCrtLoc, kDark[crt]);
+    // 顶点：全屏四边形（视口已裁到目标矩形），纹理坐标按旋转角度重排（顺时针）
+    // v=0 为纹理底部：tl=左上角显示区
+    float tlx = 0, tly = 1, trx = 1, try_ = 1, blx = 0, bly = 0, brx = 1, bry = 0;
+    if (rot == 90) {
+        // 原图左下 -> 屏幕左上，原图右上 -> 屏幕左下（顺时针 90°）
+        tlx = 0; tly = 0; trx = 0; try_ = 1; blx = 1; bly = 0; brx = 1; bry = 1;
+    } else if (rot == 180) {
+        tlx = 1; tly = 0; trx = 0; try_ = 0; blx = 1; bly = 1; brx = 0; bry = 1;
+    } else if (rot == 270) {
+        tlx = 1; tly = 1; trx = 1; try_ = 0; blx = 0; bly = 1; brx = 0; bry = 0;
+    }
+    typedef struct { GLfloat x, y, u, v; } BlitVtx;
+    BlitVtx quad[4] = {
+        { -1.f, -1.f, blx, bly },
+        {  1.f, -1.f, brx, bry },
+        { -1.f,  1.f, tlx, tly },
+        {  1.f,  1.f, trx, try_ },
     };
     glEnableVertexAttribArray((GLuint) H.blitPosLoc);
     glEnableVertexAttribArray((GLuint) H.blitUvLoc);
-    glVertexAttribPointer((GLuint) H.blitPosLoc, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), quad);
-    glVertexAttribPointer((GLuint) H.blitUvLoc, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), quad + 2);
+    glVertexAttribPointer((GLuint) H.blitPosLoc, 2, GL_FLOAT, GL_FALSE, sizeof(BlitVtx), &quad[0].x);
+    glVertexAttribPointer((GLuint) H.blitUvLoc, 2, GL_FLOAT, GL_FALSE, sizeof(BlitVtx), &quad[0].u);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glDisableVertexAttribArray((GLuint) H.blitPosLoc);
     glDisableVertexAttribArray((GLuint) H.blitUvLoc);
@@ -900,7 +999,7 @@ static const char* fix_retry_path(void) {
 // 之前执行，一旦该帧末尾没有活动的 GLRenderStep（flush/readback 后 curRenderStep_=nullptr），
 // CopyToOutput 首行 draw_->SetScissorRect(0,0,480,272) 必然空指针崩溃。
 // 修复：始终上报 disabled，让核心走标准有缓冲渲染（内部 FBO → BackBuffer 绑定后 CopyToOutput）。
-#define FIX_RETRY_VER "7.31"
+#define FIX_RETRY_VER "7.32"
 static bool fix_retry_used(void) {
     const char* p = fix_retry_path();
     if (!p) return false;
@@ -1035,7 +1134,7 @@ static void lr_video_refresh(const void* data, unsigned width, unsigned height, 
         P.vrCalls++;
         P.lastPitch = (unsigned) width * 4;
         snprintf(g_vdiag, sizeof(g_vdiag),
-                 "ver=7.31 direct=1 fbo=%dx%d win=%dx%d gles=%d hw=%d egl=%d cpu=%s fm=%s",
+                 "ver=7.32 direct=1 fbo=%dx%d win=%dx%d gles=%d hw=%d egl=%d cpu=%s fm=%s",
                  H.fboW, H.fboH, H.winW, H.winH, H.glesMajor,
                  H.hwActive ? 1 : 0, H.eglReady ? 1 : 0, PSP_CPU_CORE, PSP_FAST_MEMORY);
         // 稳定输出若干帧后确认硬件渲染可用，清除崩溃探针与崩溃现场
@@ -1687,7 +1786,7 @@ void psp_run_frame(void) {
     if (P.phoneKeys != 0 && (psp_now_ms() - P.phoneKeysAt) > 1200) P.phoneKeys = 0;
     STAGE("core:run");
     snprintf(g_vdiag, sizeof(g_vdiag),
-             "ver=7.31 direct=%d vr=%lu hw=%d egl=%d cpu=%s fm=%s gles=%d",
+             "ver=7.32 direct=%d vr=%lu hw=%d egl=%d cpu=%s fm=%s gles=%d",
              H.direct ? 1 : 0, P.vrCalls, H.hwActive ? 1 : 0, H.eglReady ? 1 : 0,
              PSP_CPU_CORE, PSP_FAST_MEMORY, H.glesMajor);
     C.run();
@@ -1896,8 +1995,9 @@ const char* psp_diag(void) {
         if (P.platform == LR_N64) {
             // N64：追加 GLideN64 选项状态、CPU 核心、FBO/blit 与 SRAM 状态
             snprintf(buf + n, sizeof(buf) - (size_t) n,
-                     " n64 dyna=%d thr=%d lowres=%d fbo=%dx%d blit=%d sram=%u stage=%s",
+                     " n64 dyna=%d thr=%d lowres=%d rot=%d sharp=%d crt=%d fbo=%dx%d blit=%d sram=%u stage=%s",
                      sN64Dynarec ? 1 : 0, sN64Threaded ? 1 : 0, sN64LowRes ? 1 : 0,
+                     sDispRot, sDispSharp, sDispCrt,
                      H.fboW, H.fboH, H.blitProg ? 1 : 0, (unsigned) sSramLen, g_stage);
         } else {
             snprintf(buf + n, sizeof(buf) - (size_t) n, " stage=%s", g_stage);

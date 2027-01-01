@@ -40,7 +40,7 @@
 | GBA / GBC / GB | `.gba .gb .gbc .zip .7z` | mGBA（源码编译） | GPU 直出（GLES2 纹理 + 着色器缩放/后处理）、自动存档、多槽位存档/读档、回溯 |
 | PSP | `.iso .cso .zso .pbp .elf .prx` | PPSSPP（libretro 核心） | 预编译 so，无需 ZL/ZR |
 | PS1 | `.bin .cue .chd .ccd .img .toc .m3u` | PCSX ReARMed（libretro 核心） | 同上 |
-| N64 | `.n64 .z64 .v64` | mupen64plus-next（libretro 核心，GLideN64） | GPU 直出（GLideN64 渲染到离屏 FBO → 桥 blit 到窗口默认帧缓冲 → eglSwapBuffers，16:9 屏幕 4:3 居中留黑边）、GPU 渲染零 CPU 整帧拷贝、动态重编译 JIT、自动读写 `.srm` 存档（SRAM/EEPROM/FlashRAM/Controller Pak） |
+| N64 | `.n64 .z64 .v64` | mupen64plus-next（libretro 核心，GLideN64） | GPU 直出（GLideN64 渲染到离屏 FBO → 桥 blit 着色器完成缩放/清晰度增强/CRT/旋转后铺到窗口默认帧缓冲 → eglSwapBuffers，16:9 屏幕 4:3 居中留黑边）、GPU 渲染零 CPU 整帧拷贝、动态重编译 JIT、自动读写 `.srm` 存档（SRAM/EEPROM/FlashRAM/Controller Pak） |
 
 - **游戏按平台自动分类**，浏览器端为卡带墙，投影仪本机为带焦点边框的列表（遥控器移动一目了然）
 - 虚拟按键**按平台自动适配**：GBA 只显示 A/B，N64 显示 A/B + C↑/C↓/C←/C→ + Z + L，PSP/PS1 显示 △/□
@@ -55,7 +55,7 @@
 - **手机当手柄**：画面 MJPEG 推流到手机，手机虚拟按键投射到投影仪；投影仪端自动隐藏虚拟键
 - **按需手机预览**：仅在浏览器打开手机手柄页观看时才回读画面推流，无人观看零回读/零编码开销，游戏保持 60fps
 - **GBA/GB GPU 直出渲染**：mGBA 出帧后帧缓冲直接上传 RGBA 纹理（零格式转换），GLES2 着色器完成整数倍/铺满缩放、锐化+对比度+饱和度、CRT 扫描线、旋转，并由 `eglSwapBuffers` 直接上屏，取代 `lockCanvas` + CPU `drawBitmap` 拉伸与逐像素 Java 后处理；EGL 不可用自动回退 Canvas，也可在设置里切「软件兼容」
-- **N64 GPU 直出渲染（与 GBA/PSP 同思路）**：核心使用 mupen64plus-next（GLideN64 GLES 渲染 + HLE RSP），整帧由 GPU 直接渲染到桥接层提供的离屏 FBO，帧边界由 blit 着色器等比居中铺到窗口默认帧缓冲并 `eglSwapBuffers` 上屏——全程 GPU、零 CPU 整帧拷贝/回读。`retro_load_game` 的 ROM 全文件读入内存传入，`hw_render` 走 GLES 上下文（与 PSP 共用 EGL 直出通道），16:9 投影屏上 4:3 画面两侧自动留黑边。存档介质（SRAM/EEPROM/FlashRAM/Controller Pak）由桥接层打包读写 `<saveDir>/<游戏名>.srm`（5 秒有变化即落盘，退出/存档时强制落盘）。输入按核心 `-alt-map` 独立映射：手机/投影仪虚拟键 A/B/C↑/C↓/C←/C→/Z/L/START/方向键，实体手柄 L2=Z、R2=R，左摇杆由方向键推导驱动 N64 Control Stick
+- **N64 GPU 直出渲染（与 GBA/PSP 同思路）**：核心使用 mupen64plus-next（GLideN64 GLES 渲染 + HLE RSP），整帧由 GPU 直接渲染到桥接层提供的离屏 FBO，帧边界由 blit 着色器做清晰度增强（对比度/饱和度/unsharp）、CRT 扫描线、90/180/270 旋转并等比居中铺到窗口默认帧缓冲，再 `eglSwapBuffers` 上屏——全程 GPU、零 CPU 整帧拷贝/回读；滤镜（清晰像素=最近邻 / 平滑=双线性）与旋转/清晰度/CRT 设置均实时生效（与 GBA 的 GLES 着色器同公式）。`retro_load_game` 的 ROM 全文件读入内存传入，`hw_render` 走 GLES 上下文（与 PSP 共用 EGL 直出通道），16:9 投影屏上 4:3 画面两侧自动留黑边。存档介质（SRAM/EEPROM/FlashRAM/Controller Pak）由桥接层打包读写 `<saveDir>/<游戏名>.srm`（5 秒有变化即落盘，退出/存档时强制落盘）。输入按核心 `-alt-map` 独立映射：手机/投影仪虚拟键 A/B/C↑/C↓/C←/C→/Z/L/START/方向键，实体手柄 L2=Z、R2=R，左摇杆由方向键推导驱动 N64 Control Stick
 - **实体手柄映射反馈**：手机浏览器「🎯 映射」页实时显示实体手柄「实体键 → 模拟器键」并高亮对应键位，便于核对映射（仅打开该页时轮询）
 - **模拟器防息屏**（`FLAG_KEEP_SCREEN_ON`）
 - 遥控器支持：通过无障碍服务（`RemoteService`）实现按键映射
@@ -71,7 +71,7 @@
 ```
 .
 ├── projector_assistant.py          # Python 版服务（FastAPI，端口 8899）
-├── 投影仪助手.apk                   # 预编译安装包（v7.31 / versionCode 91）
+├── 投影仪助手.apk                   # 预编译安装包（v7.32 / versionCode 92）
 └── android/                        # Android 工程
     ├── app/
     │   ├── build.gradle            # 构建配置（SDK 34，arm64-v8a / armeabi-v7a）
@@ -196,6 +196,7 @@ python projector_assistant.py
 
 ## 版本
 
+- **v7.32**（versionCode 92）：N64 画面后处理补齐——桥的上屏 blit 着色器升级为与 GBA 同公式的片元处理：①**清晰度增强**（灰度 `(77R+150G+29B)/256` → 对比度/饱和度拉伸 → 5 采样 unsharp，0 关/1 弱/2 中/3 强，默认中）；②**CRT 扫描线**（游戏像素奇数行压暗，0 关/弱/中/强）；③**画面旋转** 0°/90°/180°/270°，顺时针在纹理坐标上重排，旋转 90°/270° 后按 3:4 重新等比居中；④滤镜档（清晰像素=最近邻 / 平滑=双线性）决定 FBO 纹理采样过滤。后处理全部在 N64 帧边界 blit（GPU）内完成，手机预览回读的窗口帧已是最终画面（`EmuRenderer.setDirectPost(true)` 避免 Java 再次旋转）；`diag` 追加 `rot/sharp/crt`。
 - **v7.31**（versionCode 91）：**NDS 平台整体替换为 N64 平台**（用户反馈 32 位 melonDS 无 JIT + CPU 软渲染不够流畅）。核心换为 mupen64plus-next（libretro buildbot 的 `mupen64plus_next_gles2` 双架构预编译核心，改名 `libn64core.so`），渲染走 GLideN64 GLES：核心渲染到桥接层提供的离屏 FBO，帧边界由 blit 着色器按 4:3 居中铺到窗口默认帧缓冲并 `eglSwapBuffers` 上屏，全程 GPU 零 CPU 整帧拷贝（与 GBA/PSP 同一套 EGL 直出通道）；`retro_load_game` 的 ROM 全文件读入内存传入；wrappers 通过 `-rdp-plugin gliden64 / -rsp-plugin hle / -alt-map True` 等选项接入，支持动态重编译 JIT、缓存解释器、ThreadedRenderer、640x480/320x240 四档设置（设置面板「N64 CPU 核心 / N64 渲染分辨率 / N64 多线程渲染」）；存档介质（SRAM/EEPROM/FlashRAM/Controller Pak）由桥接层读写 `<saveDir>/<游戏名>.srm`（5 秒有变化即落盘 + 退出/存读档强制落盘）；输入按 `-alt-map` 映射 A/B/C↑/C↓/C←/C→/Z/L/START，实体手柄 L2=Z、R2=R，左摇杆由方向键推导驱动 Control Stick；手机手柄页、投影仪虚拟键、映射反馈页、平台分类（GBA/PSP/PS1/N64）全部同步；N64 关闭定时自动即时存档（17MB 状态过大），保留手动 3 槽位；`/api/emulator/status` 的 `diag` 追加 `n64 dyna/thr/lowres/fbo/blit/sram`。
 - **v7.30**（versionCode 90）：NDS 性能修正：确认 32 位 armeabi-v7a 的 melonDS 核心没有 JIT（v7.29 的「NDS CPU 模式」在 32 位机上不起作用），改为默认开启核心真实存在的 `melonds_threaded_renderer`（把 3D 软光栅放到第二个 CPU 核心并行，设置里新增「NDS 多线程渲染」开关，可在卡顿/异常时关掉），32 位环境下不再显示无效的 CPU 模式开关并给出说明；渲染线程提升到显示优先级；GBA/NDS 只在核心产出新帧时上传纹理并上屏（不再重复 swap 同一帧白等 vsync）；落后 60fps 时去掉每帧固定 sleep(2)，把 CPU 全部让给模拟；`/api/emulator/status` 的 `diag` 追加 `thr=0/1`。
 

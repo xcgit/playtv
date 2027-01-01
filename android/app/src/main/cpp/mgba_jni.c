@@ -53,6 +53,7 @@ extern void psp_set_hw_render(int on);
 extern void psp_set_n64_cpu(int on);
 extern void psp_set_n64_threaded(int on);
 extern void psp_set_n64_lowres(int on);
+extern void psp_set_display_opts(int filter, int sharp, int crt, int rotation);
 extern int psp_get_hw_render(void);
 extern const char* psp_hw_renderer(void);
 extern void psp_attach_window(void* nativeWindow);
@@ -515,12 +516,13 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeDetachSurface(JNIEnv* env, job
 
 // GPU 直出：GBA/GB 上传 CPU 帧纹理 + 着色器后处理后 eglSwapBuffers 上屏；
 // PSP/N64 的渲染与上屏都在 psp_libretro 的 EGL 直出流程内完成（GL 核心直出 / FBO blit），
-// 这里只报告直出是否已建立。
+// 这里只报告直出是否已建立。N64 额外把画面后处理参数（滤镜/清晰度增强/CRT/旋转）交给
+// 桥的 blit 着色器（下一帧边界生效）；PSP 直出由核心直接渲染到窗口，不在此后处理。
 JNIEXPORT jboolean JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativePresent(JNIEnv* env, jobject thiz,
         jint filter, jint sharp, jint crt, jint rotation) {
-    (void) filter; (void) sharp; (void) crt; (void) rotation;
     if (sIsPsp) {
+        if (sIsN64) psp_set_display_opts((int) filter, (int) sharp, (int) crt, (int) rotation);
         return psp_is_direct_active() ? JNI_TRUE : JNI_FALSE;
     }
     if (!g.video) return JNI_FALSE;

@@ -232,6 +232,7 @@ public class EmulatorActivity extends Activity {
                 // GPU 直出：EGL 绑定 SurfaceView 窗口直接上屏，零 CPU 回读（彻底解决回读崩溃与卡顿）
                 EmuRenderer.setDirectHw(hwOn);
                 EmuRenderer.setDirectGba(false);
+                EmuRenderer.setDirectPost(false);
                 if (hwOn) FrameCache.setTargetFps(6); // 直出模式：仅手机手柄页打开时按 ~8fps 推预览
             } else if ("n64".equals(platformOf(romPath))) {
                 // N64：mupen64plus-next 核心 + GLideN64 直接在 GPU 上渲染到桥接层提供的离屏 FBO，
@@ -243,11 +244,14 @@ public class EmulatorActivity extends Activity {
                 MgbaCore.nativeSetN64LowRes(prefs.getBoolean("n64LowRes", false));
                 EmuRenderer.setDirectHw(true);
                 EmuRenderer.setDirectGba(false);
+                // N64 的缩放/旋转/清晰度增强/CRT 由桥的 blit 着色器完成（预览回读已是最终画面）
+                EmuRenderer.setDirectPost(true);
                 FrameCache.setTargetFps(6); // 直出模式：仅手机手柄页打开时按 ~6fps 推预览
             } else {
                 // PS1：libretro 软件渲染 + Canvas
                 EmuRenderer.setDirectHw(false);
                 EmuRenderer.setDirectGba(false);
+                EmuRenderer.setDirectPost(false);
             }
         } else {
             EmuRenderer.setMaxCatchUp(4);
@@ -257,6 +261,7 @@ public class EmulatorActivity extends Activity {
             boolean gbaHw = prefs.getBoolean("gbaHw", true);
             EmuRenderer.setDirectHw(gbaHw);
             EmuRenderer.setDirectGba(gbaHw);
+            EmuRenderer.setDirectPost(false);
             FrameCache.setTargetFps(gbaHw ? 6 : 60);
         }
 

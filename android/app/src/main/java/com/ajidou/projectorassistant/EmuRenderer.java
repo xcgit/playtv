@@ -73,6 +73,10 @@ public class EmuRenderer implements SurfaceHolder.Callback {
     // false = PSP（核心在 runFrame 内自行渲染并上屏，预览从窗口后缓冲回读）
     private static volatile boolean sDirectGba = false;
     public static void setDirectGba(boolean on) { sDirectGba = on; }
+    // 直出后处理已由 native 着色器完成（N64：blit 着色器做缩放/旋转/清晰度增强/CRT）。
+    // 此时窗口回读的预览帧已是最终方向，publishFrame 不能再按 rotation 旋转一次。
+    private static volatile boolean sDirectPost = false;
+    public static void setDirectPost(boolean on) { sDirectPost = on; }
     // 直出是否已建立（EGL 成功）。GBA 只在核心产出新帧时上传+swap，避免重复上屏吃 vsync
     private boolean directReady = false;
 
@@ -467,6 +471,11 @@ public class EmuRenderer implements SurfaceHolder.Callback {
         if (now - lastPublishMs < sPublishIntervalMs) return;
         lastPublishMs = now;
         if (argb == null) return;
+        if (sDirectPost) {
+            // N64 直出预览取自窗口后缓冲，native blit 已完成旋转/锐化/CRT，直接发布
+            FrameCache.publishArgb(argb, vw, vh);
+            return;
+        }
         if (rotation == 90 || rotation == 270) {
             int pw = vh, ph = vw;
             if (rotArgb == null || rotArgb.length < pw * ph) rotArgb = new int[pw * ph];
