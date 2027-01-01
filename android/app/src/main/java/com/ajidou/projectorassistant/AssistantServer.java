@@ -112,11 +112,11 @@ public class AssistantServer extends NanoHTTPD {
         return isInStatic(e, "gba", "gb", "gbc", "zip", "7z",
                 "iso", "cso", "zso", "pbp", "elf", "prx",
                 "bin", "cue", "chd", "ccd", "img", "toc", "m3u",
-                "nds", "ds", "srl");
+                "n64", "z64", "v64");
     }
 
     public static String platformOfExt(String e) {
-        if (isInStatic(e, "nds", "ds", "srl")) return "nds";
+        if (isInStatic(e, "n64", "z64", "v64")) return "n64";
         if (isInStatic(e, "iso", "cso", "zso", "pbp", "elf", "prx")) return "psp";
         if (isInStatic(e, "bin", "cue", "chd", "ccd", "img", "toc", "m3u")) return "ps1";
         return "gba";
@@ -880,7 +880,7 @@ public class AssistantServer extends NanoHTTPD {
             first = false;
             String lower = g.name.toLowerCase();
             String plat = platformOfExt(lower.contains(".") ? lower.substring(lower.lastIndexOf('.') + 1) : "");
-            String platLabel = "nds".equals(plat) ? "NDS" : "psp".equals(plat) ? "PSP"
+            String platLabel = "n64".equals(plat) ? "N64" : "psp".equals(plat) ? "PSP"
                     : "ps1".equals(plat) ? "PS1" : "GBA";
             sb.append("{\"name\":").append(quote(g.name))
                     .append(",\"title\":").append(quote(g.title))
@@ -970,7 +970,7 @@ public class AssistantServer extends NanoHTTPD {
                 MgbaCore.nativeSetPhoneKeys(mask);
                 EmuRenderer.reportPhoneKeys(mask);
             }
-            // NDS 触摸：tx/ty 归一化 0..255，tp=1 按下 / 0 松开
+            // 触摸（旧 NDS 用，N64 无触摸屏；保留参数兼容）
             String tsx = session.getParms().get("tx");
             String tsy = session.getParms().get("ty");
             String tsp = session.getParms().get("tp");
@@ -1141,7 +1141,7 @@ public class AssistantServer extends NanoHTTPD {
             if (!save && !f.isFile()) {
                 return json("{\"ok\":false,\"msg\":\"存档位 " + slot + " 还没有存档\"}");
             }
-            // GPU 直出（GBA/NDS/PSP 硬件渲染）时手机未看画面就不会刷新 FrameCache，
+            // GPU 直出（GBA/PSP/N64 硬件渲染）时手机未看画面就不会刷新 FrameCache，
             // 不能再用 FrameCache.isRunning() 判断，否则会误报「游戏未在运行」。
             if (!EmuRenderer.isActive()) {
                 return json("{\"ok\":false,\"msg\":\"游戏未在运行\"}");
@@ -1152,7 +1152,7 @@ public class AssistantServer extends NanoHTTPD {
                 return json("{\"ok\":false,\"msg\":\"PSP 请使用游戏内记忆棒存档（即时存档已停用）\"}");
             }
             // 投递到渲染线程串行执行，避免与 nativeRunFrame 并发导致 core 损坏卡死；
-            // NDS 状态较大，弱 CPU 上序列化耗时可能超过 3 秒，这里放宽到 8 秒。
+            // N64 整机状态约 17MB，弱 CPU 上序列化耗时可能超过 3 秒，这里放宽到 8 秒。
             boolean ok = EmuRenderer.submitSaveLoad(f.getAbsolutePath(), save, 8000L);
             String msg = save ? (ok ? "已存档到槽位 " + slot : "存档失败")
                               : (ok ? "已读取槽位 " + slot : "读档失败");

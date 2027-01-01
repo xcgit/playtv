@@ -69,11 +69,11 @@ public class EmuRenderer implements SurfaceHolder.Callback {
     private static volatile boolean sDirectHw = false;
     public static void setDirectHw(boolean on) { sDirectHw = on; }
     public static boolean isDirectHw() { return sDirectHw; }
-    // 直出平台：true = GBA/GB/NDS（CPU 帧缓冲在 nativePresent 上传纹理 + GLES 着色器上屏，预览取 CPU 帧）；
+    // 直出平台：true = GBA/GB（CPU 帧缓冲在 nativePresent 上传纹理 + GLES 着色器上屏，预览取 CPU 帧）；
     // false = PSP（核心在 runFrame 内自行渲染并上屏，预览从窗口后缓冲回读）
     private static volatile boolean sDirectGba = false;
     public static void setDirectGba(boolean on) { sDirectGba = on; }
-    // 直出是否已建立（EGL 成功）。GBA/NDS 只在核心产出新帧时上传+swap，避免重复上屏吃 vsync
+    // 直出是否已建立（EGL 成功）。GBA 只在核心产出新帧时上传+swap，避免重复上屏吃 vsync
     private boolean directReady = false;
 
     // 手机端画面推流节流：PSP 软件渲染时放宽到 50ms，把 CPU 让给 PPSSPP 软光栅
@@ -154,7 +154,7 @@ public class EmuRenderer implements SurfaceHolder.Callback {
     private static volatile int sGlobalFilter = FILTER_SHARP; // 默认清晰像素
     private static volatile int sGlobalCrt = 0;
     private static volatile int sGlobalRotation = 0;
-    // 单轮最多追帧数：PSP/PS1/NDS 重平台设为 1，避免卡顿时一次连跑多帧形成「越卡越追」雪崩
+    // 单轮最多追帧数：PSP/PS1/N64 重平台设为 1，避免卡顿时一次连跑多帧形成「越卡越追」雪崩
     private static volatile int sMaxCatchUp = 4;
     public static void setMaxCatchUp(int n) { sMaxCatchUp = (n < 1) ? 1 : (n > 4 ? 4 : n); }
     public static void attach(EmuRenderer r) {
@@ -372,7 +372,7 @@ public class EmuRenderer implements SurfaceHolder.Callback {
                             // PSP：核心在 runFrame 内自行渲染并 swap，这里只查询直出是否可用
                             ok = MgbaCore.nativePresent(filter, sharp, crt, rotation);
                         } else if (didFrame || !directReady) {
-                            // GBA/NDS：CPU 帧缓冲由 native 上传纹理并 swap；仅在核心产出新帧时做，
+                            // GBA：CPU 帧缓冲由 native 上传纹理并 swap；仅在核心产出新帧时做，
                             // 暂停/未到帧时间时绝不重复上传同一帧（重复 swap 会白等一个 vsync）
                             ok = MgbaCore.nativePresent(filter, sharp, crt, rotation);
                         } else {
@@ -401,8 +401,8 @@ public class EmuRenderer implements SurfaceHolder.Callback {
                                 int got = MgbaCore.nativeReadPreviewArgb(argb);
                                 if (got == pw * ph) {
                                     vw = pw; vh = ph;
-                                    // GBA/NDS 直出预览直接用原始帧：清晰度增强/CRT 已由投影端
-                                    // GLES 着色器完成，这里再跑一遍 Java 卷积会拖慢渲染线程（NDS 98k 像素）
+                                    // GBA 直出预览直接用原始帧：清晰度增强/CRT 已由投影端
+                                    // GLES 着色器完成，这里再跑一遍 Java 卷积会拖慢渲染线程
                                     lastPreviewMs = pnow;
                                     publishFrame();
                                 }

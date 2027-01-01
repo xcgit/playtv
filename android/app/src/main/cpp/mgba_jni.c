@@ -50,8 +50,9 @@ extern const char* psp_crash_report(void);
 extern void psp_set_perf_mode(int mode);
 extern int psp_get_perf_mode(void);
 extern void psp_set_hw_render(int on);
-extern void psp_set_nds_jit(int on);
-extern void psp_set_nds_threaded(int on);
+extern void psp_set_n64_cpu(int on);
+extern void psp_set_n64_threaded(int on);
+extern void psp_set_n64_lowres(int on);
 extern int psp_get_hw_render(void);
 extern const char* psp_hw_renderer(void);
 extern void psp_attach_window(void* nativeWindow);
@@ -61,10 +62,8 @@ extern void psp_clear_audio(void);
 extern bool psp_save_state(const char* path);
 extern bool psp_load_state(const char* path);
 extern void psp_reset(void);
-extern bool psp_is_nds(void);
-extern bool psp_nds_present(int filter, int sharp, int crt, int rotation);
 static bool sIsPsp = false;
-static bool sIsNds = false;   // libretro 平台中的 NDS（melonDS）：走 gba_gles RGB565 纹理直出
+static bool sIsN64 = false;   // libretro 平台中的 N64（mupen64plus-next）：走 psp_libretro 的 GLideN64 GPU 直出
 static bool sLastWasPsp = false;
 static char sSystemDir[512] = {0};
 static char sSaveDir[512] = {0};
@@ -112,16 +111,16 @@ static bool isPspRom(const char* path) {
     size_t i = 0;
     const char* p = dot + 1;
     while (*p && i < sizeof(ext) - 1) { ext[i++] = (*p >= 'A' && *p <= 'Z') ? (*p + 32) : *p; p++; }
-    // libretro-backed formats: PSP, PS1, NDS. Bridge picks the exact core by ext.
+    // libretro-backed formats: PSP, PS1, N64. Bridge picks the exact core by ext.
     return !strcmp(ext, "iso") || !strcmp(ext, "cso") || !strcmp(ext, "zso")
         || !strcmp(ext, "pbp") || !strcmp(ext, "elf") || !strcmp(ext, "prx")
         || !strcmp(ext, "bin") || !strcmp(ext, "cue") || !strcmp(ext, "chd")
         || !strcmp(ext, "ccd") || !strcmp(ext, "img") || !strcmp(ext, "toc")
-        || !strcmp(ext, "m3u") || !strcmp(ext, "nds") || !strcmp(ext, "ds")
-        || !strcmp(ext, "srl");
+        || !strcmp(ext, "m3u") || !strcmp(ext, "n64") || !strcmp(ext, "z64")
+        || !strcmp(ext, "v64");
 }
 
-static bool isNdsRomExt(const char* path) {
+static bool isN64RomExt(const char* path) {
     if (!path) return false;
     const char* dot = strrchr(path, '.');
     if (!dot) return false;
@@ -129,7 +128,7 @@ static bool isNdsRomExt(const char* path) {
     size_t i = 0;
     const char* p = dot + 1;
     while (*p && i < sizeof(ext) - 1) { ext[i++] = (*p >= 'A' && *p <= 'Z') ? (*p + 32) : *p; p++; }
-    return !strcmp(ext, "nds") || !strcmp(ext, "ds") || !strcmp(ext, "srl");
+    return !strcmp(ext, "n64") || !strcmp(ext, "z64") || !strcmp(ext, "v64");
 }
 
 // Java calls this before nativeInit to hand over writable dirs for the PSP core.
@@ -217,14 +216,14 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeInit(JNIEnv* env, jobject thiz
         jstring jRomPath, jstring jSavePath) {
     teardown();
     sIsPsp = false;
-    sIsNds = false;
+    sIsN64 = false;
     sLastWasPsp = false;
 
     const char* romPathRaw = (*env)->GetStringUTFChars(env, jRomPath, NULL);
     bool psp = isPspRom(romPathRaw);
     if (psp) {
         sLastWasPsp = true;
-        sIsNds = isNdsRomExt(romPathRaw);
+        sIsN64 = isN64RomExt(romPathRaw);
         // PPSSPP needs a writable system dir (assets copied there by Java) and a
         // save dir for memstick/savestate. savePath's parent is a good save dir.
         char saveDir[512] = {0};
@@ -322,14 +321,12 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeInit(JNIEnv* env, jobject thiz
 JNIEXPORT void JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeDeinit(JNIEnv* env, jobject thiz) {
     if (sIsPsp) {
-        // NDS 直出用的是 gba_gles 的 EGL surface：退出时先释放（幂等，surfaceDestroyed 再调也安全）
-        if (sIsNds) gba_gles_detach();
         psp_deinit();
         sIsPsp = false;
-        sIsNds = false;
+        sIsN64 = false;
         return;
     }
-    sIsNds = false;
+    sIsN64 = false;
     teardown();
 }
 
@@ -417,7 +414,7 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeClearPhoneKeys(JNIEnv* env, jo
     if (g.core) g.core->setKeys(g.core, g.hwKeys);
 }
 
-// NDS touch screen: x/y normalized 0..255, pressed flag.
+// Touch screen (unused by N64; harmless).
 JNIEXPORT void JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeSetTouch(JNIEnv* env, jobject thiz,
         jint x, jint y, jboolean pressed) {
@@ -466,13 +463,18 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeGetPerfMode(JNIEnv* env, jobje
 }
 
 JNIEXPORT void JNICALL
-Java_com_ajidou_projectorassistant_MgbaCore_nativeSetNdsJit(JNIEnv* env, jobject thiz, jboolean on) {
-    psp_set_nds_jit(on ? 1 : 0);
+Java_com_ajidou_projectorassistant_MgbaCore_nativeSetN64Cpu(JNIEnv* env, jobject thiz, jboolean on) {
+    psp_set_n64_cpu(on ? 1 : 0);
 }
 
 JNIEXPORT void JNICALL
-Java_com_ajidou_projectorassistant_MgbaCore_nativeSetNdsThreaded(JNIEnv* env, jobject thiz, jboolean on) {
-    psp_set_nds_threaded(on ? 1 : 0);
+Java_com_ajidou_projectorassistant_MgbaCore_nativeSetN64Threaded(JNIEnv* env, jobject thiz, jboolean on) {
+    psp_set_n64_threaded(on ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativeSetN64LowRes(JNIEnv* env, jobject thiz, jboolean on) {
+    psp_set_n64_lowres(on ? 1 : 0);
 }
 
 JNIEXPORT void JNICALL
@@ -491,37 +493,34 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeHwRenderer(JNIEnv* env, jobjec
 }
 
 // GPU 直出：把 SurfaceView 的 Surface 转成 ANativeWindow 交给 EGL 桥接
-// （PSP 走 psp_libretro 的 EGL 状态，GBA/GB 走 gba_gles 的 GLES2 纹理直出）。
+// （PSP/N64 走 psp_libretro 的 EGL 状态，GBA/GB 走 gba_gles 的 GLES2 纹理直出）。
 // 注意 ANativeWindow_fromSurface 会 acquire 一个引用，由对应 detach 释放。
 JNIEXPORT void JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeAttachSurface(JNIEnv* env, jobject thiz, jobject surface) {
     if (!surface) {
-        if (sIsPsp && !sIsNds) psp_detach_window(); else gba_gles_detach();
+        if (sIsPsp) psp_detach_window(); else gba_gles_detach();
         return;
     }
     ANativeWindow* win = ANativeWindow_fromSurface(env, surface);
-    LOGI("nativeAttachSurface: win=%p psp=%d nds=%d", (void*) win, sIsPsp ? 1 : 0, sIsNds ? 1 : 0);
-    if (sIsPsp && !sIsNds) psp_attach_window((void*) win);
+    LOGI("nativeAttachSurface: win=%p psp=%d n64=%d", (void*) win, sIsPsp ? 1 : 0, sIsN64 ? 1 : 0);
+    if (sIsPsp) psp_attach_window((void*) win);
     else gba_gles_attach((void*) win);
 }
 
 JNIEXPORT void JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeDetachSurface(JNIEnv* env, jobject thiz) {
-    if (sIsPsp && !sIsNds) psp_detach_window();
+    if (sIsPsp) psp_detach_window();
     else gba_gles_detach();
 }
 
-// GBA/GB/NDS GPU 直出：上传当前帧纹理 + 着色器后处理后 eglSwapBuffers 上屏。
-//   GBA/GB：mGBA RGBA 帧缓冲；NDS：melonDS RGB565 帧缓冲（GL_UNSIGNED_SHORT_5_6_5）。
-// PSP 直出的上屏发生在核心 runFrame 内部（eglSwapBuffers），这里只报告是否直出可用。
+// GPU 直出：GBA/GB 上传 CPU 帧纹理 + 着色器后处理后 eglSwapBuffers 上屏；
+// PSP/N64 的渲染与上屏都在 psp_libretro 的 EGL 直出流程内完成（GL 核心直出 / FBO blit），
+// 这里只报告直出是否已建立。
 JNIEXPORT jboolean JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativePresent(JNIEnv* env, jobject thiz,
         jint filter, jint sharp, jint crt, jint rotation) {
+    (void) filter; (void) sharp; (void) crt; (void) rotation;
     if (sIsPsp) {
-        if (sIsNds) {
-            return psp_nds_present((int) filter, (int) sharp, (int) crt, (int) rotation)
-                   ? JNI_TRUE : JNI_FALSE;
-        }
         return psp_is_direct_active() ? JNI_TRUE : JNI_FALSE;
     }
     if (!g.video) return JNI_FALSE;
@@ -535,23 +534,20 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeReadPreviewArgb(JNIEnv* env, j
     jsize cap = (*env)->GetArrayLength(env, out);
     jint* dst = (*env)->GetIntArrayElements(env, out, NULL);
     if (!dst) return 0;
-    // NDS 直出：预览帧直接取 CPU 帧缓冲（RGB565 按需转 ARGB），与 GBA 预览路径一致
-    int n = sIsNds ? psp_read_frame_argb(dst, cap) : psp_read_preview_argb(dst, cap);
+    // PSP/N64 直出：预览帧取窗口后缓冲回读（直出激活时宽高为窗口尺寸）
+    int n = psp_read_preview_argb(dst, cap);
     (*env)->ReleaseIntArrayElements(env, out, dst, 0);
     return n;
 }
 
 JNIEXPORT void JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeSetPreviewWant(JNIEnv* env, jobject thiz, jboolean on) {
-    if (sIsPsp && !sIsNds) psp_set_preview_want(on ? 1 : 0);
+    if (sIsPsp) psp_set_preview_want(on ? 1 : 0);
 }
 
 JNIEXPORT jboolean JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeIsDirectActive(JNIEnv* env, jobject thiz) {
-    if (sIsPsp) {
-        if (sIsNds) return gba_gles_active() ? JNI_TRUE : JNI_FALSE;
-        return psp_is_direct_active() ? JNI_TRUE : JNI_FALSE;
-    }
+    if (sIsPsp) return psp_is_direct_active() ? JNI_TRUE : JNI_FALSE;
     return gba_gles_active() ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -562,7 +558,7 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeCrashReport(JNIEnv* env, jobje
 
 JNIEXPORT jstring JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeLastError(JNIEnv* env, jobject thiz) {
-    // PSP/PS1/NDS：成功时返回空串；失败时返回具体原因（如核心库架构不匹配）
+    // PSP/PS1/N64：成功时返回空串；失败时返回具体原因（如核心库架构不匹配）
     if (sLastWasPsp) return (*env)->NewStringUTF(env, psp_last_error());
     return (*env)->NewStringUTF(env, "GBA 核心无法识别该 ROM（格式不支持或文件损坏）");
 }

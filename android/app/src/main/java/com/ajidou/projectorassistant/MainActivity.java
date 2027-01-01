@@ -239,10 +239,10 @@ public class MainActivity extends Activity {
     }
 
     /** 平台顺序与展示信息 */
-    private static final String[] PLAT_KEYS = {"gba", "psp", "ps1", "nds"};
-    private static final String[] PLAT_NAMES = {"GBA 掌机", "PSP 掌机", "PS1 主机", "NDS 掌机"};
-    private static final String[] PLAT_ICONS = {"🟢", "🟣", "🔴", "🔵"};
-    private static final int[] PLAT_COLORS = {0xFF059669, 0xFF5B4FD6, 0xFFDC2626, 0xFF2563EB};
+    private static final String[] PLAT_KEYS = {"gba", "psp", "ps1", "n64"};
+    private static final String[] PLAT_NAMES = {"GBA 掌机", "PSP 掌机", "PS1 主机", "N64 主机"};
+    private static final String[] PLAT_ICONS = {"🟢", "🟣", "🔴", "🟡"};
+    private static final int[] PLAT_COLORS = {0xFF059669, 0xFF5B4FD6, 0xFFDC2626, 0xFFD97706};
 
     private static String platKey(GameInfo g) {
         String n = g.name == null ? "" : g.name.toLowerCase();

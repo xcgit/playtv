@@ -10,7 +10,8 @@ public final class MgbaCore {
     public static final int KEY_A = 0, KEY_B = 1, KEY_SELECT = 2, KEY_START = 3;
     public static final int KEY_RIGHT = 4, KEY_LEFT = 5, KEY_UP = 6, KEY_DOWN = 7;
     public static final int KEY_R = 8, KEY_L = 9;
-    public static final int KEY_X = 10, KEY_Y = 11; // PSP △/□、NDS X/Y
+    public static final int KEY_X = 10, KEY_Y = 11; // PSP △/□、N64 C↑/C↓（周边按键或虚拟键）
+    public static final int KEY_L2 = 12, KEY_R2 = 13; // N64 Z / R 肩（实体手柄 L2/R2 默认映射）
 
     public static native boolean nativeInit(String romPath, String savePath);
     /** 为 PSP(PPSSPP) 核心设置可写系统目录与存档目录，须在 nativeInit 之前调用。 */
@@ -31,7 +32,7 @@ public final class MgbaCore {
     // 手机手柄按键（与物理按键独立，两路 OR 合并；1.2s 无心跳自动松开）
     public static native void nativeSetPhoneKeys(int mask);
     public static native void nativeClearPhoneKeys();
-    /** NDS 触摸屏：x/y 归一化 0..255 */
+    /** 触摸屏（仅旧 NDS 使用，保留无害）：x/y 归一化 0..255 */
     public static native void nativeSetTouch(int x, int y, boolean pressed);
     public static native void nativeRunFrame();
     public static native int nativeSampleRate();
@@ -47,10 +48,12 @@ public final class MgbaCore {
     public static native void nativeSetPerfMode(int mode);
     public static native int nativeGetPerfMode();
     public static native void nativeSetHwRender(int on);
-    /** NDS melonDS CPU 模式：true=JIT 加速 / false=兼容解释器，须在 nativeInit 之前调用 */
-    public static native void nativeSetNdsJit(boolean on);
-    /** NDS melonDS 多线程软件渲染（3D 光栅线程）：须在 nativeInit 之前调用 */
-    public static native void nativeSetNdsThreaded(boolean on);
+    /** N64 mupen64plus CPU 核心：true=动态重编译 JIT（快）/ false=缓存解释器（稳），须在 nativeInit 之前调用 */
+    public static native void nativeSetN64Cpu(boolean on);
+    /** N64 GLideN64 多线程渲染：模拟与 GL 渲染分两个核心并行（提性能但增输入延迟），须在 nativeInit 之前调用 */
+    public static native void nativeSetN64Threaded(boolean on);
+    /** N64 低分辨率渲染：true=320x240（省 GPU）/ false=640x480，须在 nativeInit 之前调用 */
+    public static native void nativeSetN64LowRes(boolean on);
     public static native int nativeGetHwRender();
     public static native String nativeHwRenderer();
     /** GBA/GB GPU 直出：上传当前帧纹理、着色器后处理后直接上屏；返回 false 需回退 Canvas。

@@ -131,7 +131,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
 .gf-chip.active[data-plat=gba]{background:#059669}
 .gf-chip.active[data-plat=psp]{background:#5b4fd6}
 .gf-chip.active[data-plat=ps1]{background:#dc2626}
-.gf-chip.active[data-plat=nds]{background:#2563eb}
+.gf-chip.active[data-plat=n64]{background:#d97706}
 .game-group-title{display:flex;align-items:center;gap:8px;padding:14px 16px 4px;font-size:14px;font-weight:800;color:#374151}
 .game-group-title .ggt-bar{width:4px;height:15px;border-radius:3px;flex:none}
 .game-group-title .ggt-n{font-size:11px;color:#9AA1B1;font-weight:600;margin-left:auto;padding-right:16px}
@@ -143,7 +143,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
 .cart-filter .gf-chip.active[data-plat=gba]{background:#059669}
 .cart-filter .gf-chip.active[data-plat=psp]{background:#6d5efc}
 .cart-filter .gf-chip.active[data-plat=ps1]{background:#ef4444}
-.cart-filter .gf-chip.active[data-plat=nds]{background:#3b82f6}
+.cart-filter .gf-chip.active[data-plat=n64]{background:#f59e0b}
 .cart-vault .game-group-title{color:#e2e7f4;padding:14px 12px 2px}
 .cart-vault .game-group-title .ggt-n{color:#8891a8}
 .cart-vault .empty{color:#98a1b8}
@@ -155,7 +155,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
 .cart-shell.gba{background:linear-gradient(150deg,#eef0f5 0%,#cbd0db 42%,#aeb4c2 100%)}
 .cart-shell.psp{background:linear-gradient(150deg,#3a3f4d 0%,#222632 55%,#141821 100%)}
 .cart-shell.ps1{background:linear-gradient(150deg,#dfe2e8 0%,#a9afbb 55%,#8b919e 100%)}
-.cart-shell.nds{background:linear-gradient(150deg,#ffffff 0%,#e2e6ee 55%,#c7ccd8 100%)}
+.cart-shell.n64{background:linear-gradient(150deg,#4a4f63 0%,#2b3044 55%,#181c2b 100%)}
 .cart-label{flex:1;background:#f8f9fb;border-radius:3px;box-shadow:inset 0 0 0 1px rgba(0,0,0,.14),0 1px 3px rgba(0,0,0,.25);overflow:hidden;display:flex;align-items:center;justify-content:center;position:relative}
 .cart-shell.psp .cart-label{box-shadow:inset 0 0 0 1px rgba(255,255,255,.16),0 1px 4px rgba(0,0,0,.5)}
 .cart-label img{width:100%;height:100%;object-fit:cover;display:block}
@@ -268,8 +268,15 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
 .ab-wrap.psp-mode .key-round.a{right:0;top:53px;width:62px;height:62px;font-size:26px;color:#ff8a8a;background:radial-gradient(circle at 34% 28%,#8c4a54,#4a2b33 58%,#2e1a20)}
 .ab-wrap.psp-mode .key-round.b{left:53px;bottom:0;width:62px;height:62px;font-size:26px;color:#79c0ff;background:radial-gradient(circle at 34% 28%,#4a6a8c,#2b3a4a 58%,#1a222e)}
 .ab-wrap.psp-mode .key-round.y{left:0;top:53px;width:62px;height:62px;font-size:26px;color:#f9a8d4;background:radial-gradient(circle at 34% 28%,#8c5a7a,#4a2b3e 58%,#2e1a26)}
-/* NDS 四键等大 2x2 */
-.ab-wrap.nds-mode .key-round.x,.ab-wrap.nds-mode .key-round.y{width:62px;height:62px;font-size:22px}
+/* N64 手柄布局：上排 C↑/C↓、下排 B/A，中间 Z 键；R 肩键位显示 C→，SELECT 位显示 C← */
+.key-round.n64-z{display:none}
+.ab-wrap.n64-mode{width:150px;height:140px}
+.ab-wrap.n64-mode .key-round{width:54px;height:54px;font-size:18px}
+.ab-wrap.n64-mode .key-round.x{left:2px;top:0;font-size:17px;color:#7ee787;background:radial-gradient(circle at 34% 28%,#4e7a58,#2b4632 58%,#1b2c20)}
+.ab-wrap.n64-mode .key-round.y{right:2px;top:0;font-size:17px;color:#f9a8d4;background:radial-gradient(circle at 34% 28%,#8c5a7a,#4a2b3e 58%,#2e1a26)}
+.ab-wrap.n64-mode .key-round.b{left:2px;bottom:0}
+.ab-wrap.n64-mode .key-round.a{right:2px;bottom:0}
+.ab-wrap.n64-mode .key-round.n64-z{display:flex;left:56px;top:51px;width:38px;height:38px;font-size:15px;color:#ffe08a;background:radial-gradient(circle at 34% 28%,#c29a3a,#7a5b1c 58%,#3d2d0c)}
 /* 横屏：三栏 左控制 / 屏幕(3:2 铺满) / 右控制 */
 @media (orientation:landscape){
   .console-body{grid-template-columns:minmax(78px,1fr) minmax(0,3.2fr) minmax(78px,1fr);align-items:stretch;gap:6px}
@@ -290,7 +297,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
   .ab-wrap.psp-mode .key-round.a{right:0;top:31.5%;width:37%;height:37%}
   .ab-wrap.psp-mode .key-round.b{left:31.5%;bottom:0;width:37%;height:37%}
   .ab-wrap.psp-mode .key-round.y{left:0;top:31.5%;width:37%;height:37%}
-  .ab-wrap.nds-mode .key-round.x,.ab-wrap.nds-mode .key-round.y{width:clamp(46px,8vh,62px);height:clamp(46px,8vh,62px)}
+  .ab-wrap.n64-mode{width:150px;height:140px}
   .ctrl-group{gap:5px}
 }
 /* 竖屏：屏幕上，手柄下（左右两区并排） */
@@ -315,7 +322,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
   .ab-wrap.psp-mode .key-round.a{right:0;top:47px;width:56px;height:56px}
   .ab-wrap.psp-mode .key-round.b{left:47px;bottom:0;width:56px;height:56px}
   .ab-wrap.psp-mode .key-round.y{left:0;top:47px;width:56px;height:56px}
-  .ab-wrap.nds-mode .key-round.x,.ab-wrap.nds-mode .key-round.y{width:62px;height:62px}
 }
 .rom-dir-card{background:linear-gradient(135deg,#ECFDF5,#D1FAE5);border:1px solid #A7F3D0;border-radius:16px;padding:15px 16px;margin:14px 16px}
 .rom-dir-card .rd-top{display:flex;align-items:flex-start;gap:10px}
@@ -639,6 +645,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
             <div class="key-round b" data-bit="1">B</div>
             <div class="key-round x psp-face" data-bit="10">△</div>
             <div class="key-round y psp-face" data-bit="11">□</div>
+            <div class="key-round n64-z" data-bit="12">Z</div>
           </div>
           <div class="sys-mini">
             <div class="pill-wrap"><div class="key-pill" data-bit="3"></div><span class="pill-label">START</span></div>
@@ -911,7 +918,7 @@ const PadCtl=(()=>{
     }));
   }
   function touchHint(on){const el=$('touchHint');if(el)el.style.display=(S.curPlatform==='nds')?(on?'block':'none'):'none';}
-  // 按游戏平台适配面键：GBA 只显 A/B；NDS 四键等大 X/Y/A/B；
+  // 按游戏平台适配面键：GBA 只显 A/B；N64 上排 C↑/C↓、下排 B/A、中间 Z；
   // PSP/PS1 四键等大菱形，标准 △(上) ○(右) ×(下) □(左)
   function applyPadLayout(plat){
     S.curPlatform=plat;
@@ -921,15 +928,20 @@ const PadCtl=(()=>{
     const b=document.querySelector('.key-round.b');
     const wrap=document.querySelector('.ab-wrap');
     const psp=(plat==='psp'||plat==='ps1');
-    const nds=(plat==='nds');
-    const show=psp||nds;
-    if(x){x.classList.toggle('show',show);x.textContent=(psp?'△':'X');}
-    if(y){y.classList.toggle('show',show);y.textContent=(psp?'□':'Y');}
+    const n64=(plat==='n64');
+    const show=psp||n64;
+    if(x){x.classList.toggle('show',show);x.textContent=psp?'△':(n64?'C↑':'X');}
+    if(y){y.classList.toggle('show',show);y.textContent=psp?'□':(n64?'C↓':'Y');}
     if(a) a.textContent=(psp?'○':'A');
     if(b) b.textContent=(psp?'×':'B');
-    if(wrap){wrap.classList.toggle('psp-mode',psp);wrap.classList.toggle('nds-mode',nds);}
+    if(wrap){wrap.classList.toggle('psp-mode',psp);wrap.classList.toggle('n64-mode',n64);}
     const zl=document.querySelector('.zone-left');
     if(zl) zl.classList.toggle('psp-layout',psp);
+    // 肩键/功能键标签：N64 下 R 肩位=C→、SELECT=C←
+    const shR=document.querySelector('.zone-right .key-shoulder');
+    if(shR) shR.textContent=n64?'C→':'R';
+    const pls=document.querySelectorAll('.pill-label');
+    if(pls.length>=2){ pls[0].textContent='START'; pls[1].textContent=n64?'C←':'SELECT'; }
   }
   function bindKeys(){
     // 所有带 data-bit 的立体按键（十字键 / A / B / L / R / START / SELECT）
@@ -953,9 +965,9 @@ const PadCtl=(()=>{
     // 从投影仪读取当前游戏平台，自动适配面键（X/Y 或 △/□）与触摸提示
     api('GET','/api/emulator/status').then(r=>{
       if(r&&r.platform)applyPadLayout(r.platform);
-      const isNds=S.curPlatform==='nds';
-      const hint=$('touchHint');if(hint)hint.style.display=isNds?'block':'none';
-      toast(isNds ? 'NDS 掌机就绪：点/划画面触摸，右侧 X/Y/A/B 等大'
+      const isN64=S.curPlatform==='n64';
+      const hint=$('touchHint');if(hint)hint.style.display='none';
+      toast(isN64 ? 'N64 主机就绪：A/B、C↑↓←→、Z、L 已适配（实体手柄 L2=Z、R2=R）'
         : (S.curPlatform==='psp'||S.curPlatform==='ps1'
           ? 'PSP 掌机就绪：△○×□ 等大四键已启用'
           : (window.innerHeight>=window.innerWidth
@@ -963,7 +975,7 @@ const PadCtl=(()=>{
             : '掌机已就绪：上半屏看画面，下半屏操作')));
     }).catch(()=>{
       applyPadLayout(S.curPlatform);
-      const hint=$('touchHint');if(hint)hint.style.display=(S.curPlatform==='nds')?'block':'none';
+      const hint=$('touchHint');if(hint)hint.style.display='none';
     });
     // 同步清晰度 / CRT / 旋转 按钮文字
     api('GET','/api/emulator/filter').then(r=>{const b=$('filterToolBtn');if(b&&r.filter!=null){const n=['清晰像素','怀旧','平滑'][r.filter]||'清晰像素';b.textContent='🖼️ '+n;}}).catch(()=>{});
@@ -1000,10 +1012,10 @@ const PadCtl=(()=>{
 /* ===== 实体手柄映射反馈页（只在打开本页时短间隔轮询） ===== */
 const PadMapCtl=(()=>{
   const TILES=[
-    {bit:0,gba:'A',nds:'A',psp:'○'},
-    {bit:1,gba:'B',nds:'B',psp:'×'},
-    {bit:10,gba:'X',nds:'X',psp:'△'},
-    {bit:11,gba:'Y',nds:'Y',psp:'□'},
+    {bit:0,gba:'A',n64:'A',psp:'○'},
+    {bit:1,gba:'B',n64:'B',psp:'×'},
+    {bit:10,gba:'X',n64:'C↑',psp:'△'},
+    {bit:11,gba:'Y',n64:'C↓',psp:'□'},
     {bit:9,label:'L'},
     {bit:8,label:'R'},
     {bit:3,label:'START'},
@@ -1017,9 +1029,12 @@ const PadMapCtl=(()=>{
   ];
   let want=false, timer=null, busy=false, plat='gba', lastTxt='', currentLast='', hwNow=0, lastBit=0, hist=[], pads=[], padCount=-1, gameOn=true;
   function labelFor(t){
+    if(plat==='n64'){
+      switch(t.bit){case 0:return 'A';case 1:return 'B';case 10:return 'C↑';case 11:return 'C↓';
+        case 8:return 'C→';case 9:return 'L';case 2:return 'C←';case 12:return 'Z';case 13:return 'R';}
+    }
     if(t.label)return t.label;
     if(plat==='psp'||plat==='ps1')return t.psp;
-    if(plat==='nds')return t.nds;
     return t.gba;
   }
   function hwNames(mask){
@@ -1405,11 +1420,11 @@ const PLATS=[
   {key:'gba',label:'GBA',cn:'GBA 掌机',icon:'🟢',color:'#059669',ext:'.gba/.gb/.gbc'},
   {key:'psp',label:'PSP',cn:'PSP 掌机',icon:'🟣',color:'#5b4fd6',ext:'.iso/.cso/.pbp'},
   {key:'ps1',label:'PS1',cn:'PS1 主机',icon:'🔴',color:'#dc2626',ext:'.bin/.cue/.chd'},
-  {key:'nds',label:'NDS',cn:'NDS 掌机',icon:'🔵',color:'#2563eb',ext:'.nds'}
+  {key:'n64',label:'N64',cn:'N64 主机',icon:'🟡',color:'#d97706',ext:'.n64/.z64/.v64'}
 ];
 function platKey(g){return (g.platform||'GBA').toLowerCase();}
 function renderGameFilter(){
-  const counts={gba:0,psp:0,ps1:0,nds:0};
+  const counts={gba:0,psp:0,ps1:0,n64:0};
   S.games.forEach(g=>{const k=platKey(g);if(counts[k]!=null)counts[k]++;});
   let html='<div class="gf-chip'+(S.gameFilter==='all'?' active':'')+'" data-act="game-filter" data-plat="all">全部<span class="gf-n">'+S.games.length+'</span></div>';
   PLATS.forEach(p=>{html+='<div class="gf-chip'+(S.gameFilter===p.key?' active':'')+'" data-act="game-filter" data-plat="'+p.key+'">'+p.label+'<span class="gf-n">'+counts[p.key]+'</span></div>';});
@@ -1417,11 +1432,11 @@ function renderGameFilter(){
 }
 function renderGameList(){
   const box=$('gameList');
-  if(!S.games.length){$('gameFilter').innerHTML='';box.innerHTML='<div class="empty">🎮 还没找到游戏<br><span style="font-size:12px">把 GBA(.gba/.gb/.gbc)、PSP(.iso/.cso/.pbp)、PS1(.bin/.cue/.chd)、NDS(.nds) 游戏放进投影仪 Download 目录，再点「刷新」。PSP/PS1/NDS 已同时支持 32 位与 64 位设备。</span></div>';return;}
+  if(!S.games.length){$('gameFilter').innerHTML='';box.innerHTML='<div class="empty">🎮 还没找到游戏<br><span style="font-size:12px">把 GBA(.gba/.gb/.gbc)、PSP(.iso/.cso/.pbp)、PS1(.bin/.cue/.chd)、N64(.n64/.z64/.v64) 游戏放进投影仪 Download 目录，再点「刷新」。PSP/PS1/N64 已同时支持 32 位与 64 位设备。</span></div>';return;}
   const shown=S.gameFilter==='all'?S.games:S.games.filter(g=>platKey(g)===S.gameFilter);
   if(!shown.length){box.innerHTML='<div class="empty">这个分类下还没有游戏<br><span style="font-size:12px">把对应 ROM 放进 Download 目录再点「刷新」</span></div>';return;}
   const groups=(S.gameFilter==='all')?PLATS:PLATS.filter(p=>p.key===S.gameFilter);
-  const platColor={GBA:'#059669',PSP:'#5b4fd6',PS1:'#dc2626',NDS:'#2563eb'};
+  const platColor={GBA:'#059669',PSP:'#5b4fd6',PS1:'#dc2626',N64:'#d97706'};
   let html='';
   groups.forEach(p=>{
     const list=shown.filter(g=>platKey(g)===p.key);

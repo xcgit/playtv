@@ -49,12 +49,13 @@ public class EmulatorActivity extends Activity {
     private static final int AUTOSAVE_INTERVAL = 15000; // 15s，更及时地自动保存
 
     // GBA key labels in display order; values are MgbaCore key indices.
-    // 末尾 X/Y 为扩展逻辑位（PSP △/□、NDS X/Y），实体手柄右四键映射需要。
-    private static final String[] GBA_LABELS = {"A", "B", "L", "R", "START", "SELECT", "↑", "↓", "←", "→", "X", "Y"};
+    // 末尾 X/Y 为扩展逻辑位（PSP △/□、N64 C↑/C↓），Z/R 为 N64 Z 键与 R 肩键（实体手柄 L2/R2 默认映射）。
+    private static final String[] GBA_LABELS = {"A", "B", "L", "R", "START", "SELECT", "↑", "↓", "←", "→", "X", "Y", "Z", "R"};
     private static final int[] GBA_IDX = {
             MgbaCore.KEY_A, MgbaCore.KEY_B, MgbaCore.KEY_L, MgbaCore.KEY_R,
             MgbaCore.KEY_START, MgbaCore.KEY_SELECT, MgbaCore.KEY_UP, MgbaCore.KEY_DOWN,
-            MgbaCore.KEY_LEFT, MgbaCore.KEY_RIGHT, MgbaCore.KEY_X, MgbaCore.KEY_Y
+            MgbaCore.KEY_LEFT, MgbaCore.KEY_RIGHT, MgbaCore.KEY_X, MgbaCore.KEY_Y,
+            MgbaCore.KEY_L2, MgbaCore.KEY_R2
     };
 
     // 实体手柄按键回显（供浏览器「映射」页实时显示，核对“实体键 → 模拟器键”映射）
@@ -77,7 +78,7 @@ public class EmulatorActivity extends Activity {
                 || KeyEvent.isGamepadButton(kc);
     }
 
-    /** 逻辑键位在屏幕/回显上的名字：PSP/PS1 用 ○ × △ □，其余用 A/B/X/Y */
+    /** 逻辑键位在屏幕/回显上的名字：PSP/PS1 用 ○ × △ □，N64 用 A/B/C↑↓←→/Z/L/R，其余用 A/B/X/Y */
     static String hwLabel(String plat, int idx) {
         boolean psp = "psp".equals(plat) || "ps1".equals(plat);
         if (psp) {
@@ -86,6 +87,24 @@ public class EmulatorActivity extends Activity {
                 case 1: return "×";
                 case 10: return "△";
                 case 11: return "□";
+            }
+        }
+        if ("n64".equals(plat)) {
+            switch (idx) {
+                case 0: return "A";
+                case 1: return "B";
+                case 2: return "L";
+                case 3: return "C→";
+                case 4: return "START";
+                case 5: return "C←";
+                case 6: return "↑";
+                case 7: return "↓";
+                case 8: return "←";
+                case 9: return "→";
+                case 10: return "C↑";
+                case 11: return "C↓";
+                case 12: return "Z";
+                case 13: return "R";
             }
         }
         if (idx >= 0 && idx < GBA_LABELS.length) return GBA_LABELS[idx];
@@ -123,7 +142,7 @@ public class EmulatorActivity extends Activity {
         try {
             plat = ctx.getSharedPreferences("emu", Context.MODE_PRIVATE).getString("curPlatform", "gba");
         } catch (Throwable ignore) {}
-        boolean fourFace = "psp".equals(plat) || "ps1".equals(plat) || "nds".equals(plat);
+        boolean fourFace = "psp".equals(plat) || "ps1".equals(plat) || "n64".equals(plat);
         int idx = defaultPadIndex(kc, fourFace);
         long now = System.currentTimeMillis();
         String mapped = idx >= 0 ? hwLabel(plat, idx) : "未映射";
@@ -189,7 +208,7 @@ public class EmulatorActivity extends Activity {
         prefs = getSharedPreferences("emu", MODE_PRIVATE);
         inputManager = (InputManager) getSystemService(INPUT_SERVICE);
 
-        // PSP/PS1/NDS games run on libretro cores. Prepare a writable system
+        // PSP/PS1/N64 games run on libretro cores. Prepare a writable system
         // dir (assets) and save dir before init so the native bridge can dlopen
         // the right core from the native lib dir.
         if (isLibretroRom(romPath)) {
@@ -214,17 +233,17 @@ public class EmulatorActivity extends Activity {
                 EmuRenderer.setDirectHw(hwOn);
                 EmuRenderer.setDirectGba(false);
                 if (hwOn) FrameCache.setTargetFps(6); // 直出模式：仅手机手柄页打开时按 ~8fps 推预览
-            } else if ("nds".equals(platformOf(romPath))) {
-                // NDS：melonDS 核心在 CPU 上软件光栅出 RGB565 帧（双屏合并），出帧后与 GBA
-                // 同思路走 GPU 直出：RGB565 纹理上传 + GLES 着色器缩放/锐化/扫描线/旋转 +
-                // EGL 窗口上屏，免掉逐像素转 ARGB、int[] 拷贝、Bitmap.setPixels 与 Canvas 拉伸；
-                // EGL 不可用时 nativePresent 返回 false，自动回退 Canvas 软件绘制。
-                boolean ndsHw = prefs.getBoolean("ndsHw", true);
-                MgbaCore.nativeSetNdsJit(prefs.getBoolean("ndsJit", true));
-                MgbaCore.nativeSetNdsThreaded(prefs.getBoolean("ndsThreaded", true));
-                EmuRenderer.setDirectHw(ndsHw);
-                EmuRenderer.setDirectGba(ndsHw);
-                if (ndsHw) FrameCache.setTargetFps(6); // 直出模式：仅手机手柄页打开时按 ~6fps 推预览
+            } else if ("n64".equals(platformOf(romPath))) {
+                // N64：mupen64plus-next 核心 + GLideN64 直接在 GPU 上渲染到桥接层提供的离屏 FBO，
+                // 帧边界由桥 blit 到窗口默认帧缓冲并 eglSwapBuffers 上屏（与 PSP 同走直出通道：
+                // setDirectGba(false) 表示上屏在核心 runFrame 内完成，nativePresent 只报告直出状态）。
+                // 全程 GPU，零 CPU 整帧拷贝；EGL 不可用时核心无法渲染，进入前会给出明确报错。
+                MgbaCore.nativeSetN64Cpu(prefs.getBoolean("n64Dynarec", true));
+                MgbaCore.nativeSetN64Threaded(prefs.getBoolean("n64Threaded", false));
+                MgbaCore.nativeSetN64LowRes(prefs.getBoolean("n64LowRes", false));
+                EmuRenderer.setDirectHw(true);
+                EmuRenderer.setDirectGba(false);
+                FrameCache.setTargetFps(6); // 直出模式：仅手机手柄页打开时按 ~6fps 推预览
             } else {
                 // PS1：libretro 软件渲染 + Canvas
                 EmuRenderer.setDirectHw(false);
@@ -260,8 +279,8 @@ public class EmulatorActivity extends Activity {
         buildUi();
 
         // 自动读档：PSP 用游戏内记忆棒存档（libretro 即时读档在硬件直出下必崩），
-        // NDS 状态体积大（数 MB），读写会造成数秒卡顿，跳过自动即时存档/读档
-        if (!"psp".equals(curPlatform) && !"nds".equals(curPlatform)
+        // N64 整机即时状态约 17MB，序列化/反序列化要数秒，跳过自动即时存档/读档
+        if (!"psp".equals(curPlatform) && !"n64".equals(curPlatform)
                 && prefs.getBoolean("autosave", true)
                 && new File(autoStatePath()).exists()) {
             final String autoPath = autoStatePath();
@@ -291,15 +310,15 @@ public class EmulatorActivity extends Activity {
                 || p.endsWith(".pbp") || p.endsWith(".elf") || p.endsWith(".prx")
                 || p.endsWith(".bin") || p.endsWith(".cue") || p.endsWith(".chd")
                 || p.endsWith(".ccd") || p.endsWith(".img") || p.endsWith(".toc")
-                || p.endsWith(".m3u") || p.endsWith(".nds") || p.endsWith(".ds")
-                || p.endsWith(".srl");
+                || p.endsWith(".m3u") || p.endsWith(".n64") || p.endsWith(".z64")
+                || p.endsWith(".v64");
     }
 
     /** 平台标识，供 Web UI 显示标签与触摸控制。 */
     private String platformOf(String path) {
         if (path == null) return "gba";
         String p = path.toLowerCase();
-        if (p.endsWith(".nds") || p.endsWith(".ds") || p.endsWith(".srl")) return "nds";
+        if (p.endsWith(".n64") || p.endsWith(".z64") || p.endsWith(".v64")) return "n64";
         if (p.endsWith(".iso") || p.endsWith(".cso") || p.endsWith(".zso") || p.endsWith(".pbp")
                 || p.endsWith(".elf") || p.endsWith(".prx")) return "psp";
         if (p.endsWith(".bin") || p.endsWith(".cue") || p.endsWith(".chd") || p.endsWith(".ccd")
@@ -359,7 +378,7 @@ public class EmulatorActivity extends Activity {
         keyMap = new SparseIntArray();
         // 实体手柄右四键（Xbox 布局）按位置对应：A(下)->B/×，B(右)->A/○，X(左)->Y/□，Y(上)->X/△
         // GBA 只有两键，X/Y 继续兼容映射到 A/B
-        boolean fourFace = "psp".equals(curPlatform) || "ps1".equals(curPlatform) || "nds".equals(curPlatform);
+        boolean fourFace = "psp".equals(curPlatform) || "ps1".equals(curPlatform) || "n64".equals(curPlatform);
         keyMap.put(KeyEvent.KEYCODE_BUTTON_A, 1);
         keyMap.put(KeyEvent.KEYCODE_BUTTON_B, 0);
         keyMap.put(KeyEvent.KEYCODE_BUTTON_X, fourFace ? 11 : 0);
@@ -374,6 +393,8 @@ public class EmulatorActivity extends Activity {
         keyMap.put(KeyEvent.KEYCODE_DPAD_RIGHT, 9);
         keyMap.put(KeyEvent.KEYCODE_BUTTON_THUMBL, 5);
         keyMap.put(KeyEvent.KEYCODE_BUTTON_THUMBR, 4);
+        keyMap.put(KeyEvent.KEYCODE_BUTTON_L2, 12);   // N64 Z 键
+        keyMap.put(KeyEvent.KEYCODE_BUTTON_R2, 13);   // N64 R 肩键
         keyMap.put(KeyEvent.KEYCODE_Z, 1);          // keyboard fallbacks
         keyMap.put(KeyEvent.KEYCODE_X, 0);
         keyMap.put(KeyEvent.KEYCODE_ENTER, 4);
@@ -393,7 +414,7 @@ public class EmulatorActivity extends Activity {
                 } catch (Exception ignored) { }
             }
         }
-        // v7.24 迁移：旧版把实体 X/Y 固定映射成 A/B，PSP/NDS 的 △/□（或 X/Y）永远按不到。
+        // v7.24 迁移：旧版把实体 X/Y 固定映射成 A/B，PSP/PS1/N64 的 △/□（或 C↑/C↓）永远按不到。
         // 仅在保存值仍是旧默认值时替换，保留用户自己改绑的键。
         if (fourFace && prefs.getInt("kmver", 1) < 2) {
             if (keyMap.get(KeyEvent.KEYCODE_BUTTON_X, -1) == 0) keyMap.put(KeyEvent.KEYCODE_BUTTON_X, 11);
@@ -507,7 +528,7 @@ public class EmulatorActivity extends Activity {
 
         // 肩键移到屏幕下方可达区（L 左下方向键之上、R 右下 AB 之上），
         // 不再放到画面上方——那里手指够不到。
-        boolean hasFace4 = "nds".equals(curPlatform) || "psp".equals(curPlatform) || "ps1".equals(curPlatform);
+        boolean hasFace4 = "n64".equals(curPlatform) || "psp".equals(curPlatform) || "ps1".equals(curPlatform);
         int shoulderBottom = dp(16) + off + dp(hasFace4 ? 226 : 170);
         FrameLayout.LayoutParams lLp = padLp(Gravity.BOTTOM | Gravity.START, dp(16));
         lLp.bottomMargin = shoulderBottom;
@@ -515,7 +536,7 @@ public class EmulatorActivity extends Activity {
 
         FrameLayout.LayoutParams rLp = padLp(Gravity.BOTTOM | Gravity.END, dp(16));
         rLp.bottomMargin = shoulderBottom;
-        layer.addView(keyBtn("R", MgbaCore.KEY_R, 44), rLp);
+        layer.addView(keyBtn("n64".equals(curPlatform) ? "C→" : "R", MgbaCore.KEY_R, 44), rLp);
         return layer;
     }
 
@@ -608,7 +629,7 @@ public class EmulatorActivity extends Activity {
         ab.setOrientation(LinearLayout.VERTICAL);
         ab.setClickable(false);
         float sc = readPadScale();
-        boolean nds = "nds".equals(curPlatform);
+        boolean n64 = "n64".equals(curPlatform);
         boolean pspish = "psp".equals(curPlatform) || "ps1".equals(curPlatform);
         if (pspish) {
             // PSP/PS1 标准菱形四键：上△(X) 右○(A) 下×(B) 左□(Y)，四键等大 + PSP 经典配色
@@ -621,13 +642,13 @@ public class EmulatorActivity extends Activity {
             diamond.addView(faceBtn("×", MgbaCore.KEY_B, 0xFF79C0FF), framePos(sz, sz, sz * 2));
             diamond.addView(faceBtn("□", MgbaCore.KEY_Y, 0xFFF9A8D4), framePos(sz, 0, sz));
             ab.addView(diamond, new LinearLayout.LayoutParams(sz * 3, sz * 3));
-        } else if (nds) {
-            // NDS 四键等大 2x2：X/Y 在上，B/A 在下
+        } else if (n64) {
+            // N64 四键等大 2x2：上排 C↑ / C↓，下排 B / A
             int sz = (int) (dp(56) * sc);
             LinearLayout r0 = new LinearLayout(this);
             r0.setGravity(Gravity.CENTER_HORIZONTAL);
-            r0.addView(keyBtn("X", MgbaCore.KEY_X, 56), new LinearLayout.LayoutParams(sz, sz));
-            r0.addView(keyBtn("Y", MgbaCore.KEY_Y, 56), new LinearLayout.LayoutParams(sz, sz));
+            r0.addView(keyBtn("C↑", MgbaCore.KEY_X, 56), new LinearLayout.LayoutParams(sz, sz));
+            r0.addView(keyBtn("C↓", MgbaCore.KEY_Y, 56), new LinearLayout.LayoutParams(sz, sz));
             LinearLayout r1 = new LinearLayout(this);
             r1.addView(keyBtn("B", MgbaCore.KEY_B, 56), new LinearLayout.LayoutParams(sz, sz));
             r1.addView(keyBtn("A", MgbaCore.KEY_A, 56), new LinearLayout.LayoutParams(sz, sz));
@@ -640,8 +661,15 @@ public class EmulatorActivity extends Activity {
             ab.addView(r1);
         }
         LinearLayout r2 = new LinearLayout(this);
-        r2.addView(keyBtn("SEL", MgbaCore.KEY_SELECT, 48), new LinearLayout.LayoutParams((int)(dp(48)*sc), (int)(dp(48)*sc)));
-        r2.addView(keyBtn("START", MgbaCore.KEY_START, 56), new LinearLayout.LayoutParams((int)(dp(56)*sc), (int)(dp(56)*sc)));
+        if (n64) {
+            // N64：C← / Z / START 一键一排（Z 为 N64 核心的 L2 位）
+            r2.addView(keyBtn("C←", MgbaCore.KEY_SELECT, 48), new LinearLayout.LayoutParams((int)(dp(48)*sc), (int)(dp(48)*sc)));
+            r2.addView(keyBtn("Z", MgbaCore.KEY_L2, 48), new LinearLayout.LayoutParams((int)(dp(48)*sc), (int)(dp(48)*sc)));
+            r2.addView(keyBtn("START", MgbaCore.KEY_START, 56), new LinearLayout.LayoutParams((int)(dp(56)*sc), (int)(dp(56)*sc)));
+        } else {
+            r2.addView(keyBtn("SEL", MgbaCore.KEY_SELECT, 48), new LinearLayout.LayoutParams((int)(dp(48)*sc), (int)(dp(48)*sc)));
+            r2.addView(keyBtn("START", MgbaCore.KEY_START, 56), new LinearLayout.LayoutParams((int)(dp(56)*sc), (int)(dp(56)*sc)));
+        }
         ab.addView(r2);
         return ab;
     }
@@ -1275,18 +1303,18 @@ public class EmulatorActivity extends Activity {
             body.addView(path, wrapMatch());
             return;
         }
-        boolean nds = "nds".equals(curPlatform);
-        if (nds) {
-            TextView ndsTip = new TextView(this);
-            ndsTip.setText("NDS 整机即时状态有数 MB，定时自动存档会造成明显卡顿，已改为仅手动存档"
-                    + "（游戏内正常存档不受影响）。下面 3 个槽位可随时存/读。");
-            ndsTip.setTextColor(Color.parseColor("#5A5B68"));
-            ndsTip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            ndsTip.setPadding(dp(4), 0, dp(4), dp(8));
-            body.addView(ndsTip, wrapMatch());
+        boolean n64 = "n64".equals(curPlatform);
+        if (n64) {
+            TextView n64Tip = new TextView(this);
+            n64Tip.setText("N64 整机即时状态约 17MB，定时自动存档会造成明显卡顿，已改为仅手动存档"
+                    + "（游戏内存档/记忆卡会正常写入 .srm，不受影响）。下面 3 个槽位可随时存/读。");
+            n64Tip.setTextColor(Color.parseColor("#5A5B68"));
+            n64Tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            n64Tip.setPadding(dp(4), 0, dp(4), dp(8));
+            body.addView(n64Tip, wrapMatch());
         }
-        // autosave switch row（NDS 不显示：禁用定时自动即时存档）
-        if (!nds) {
+        // autosave switch row（N64 不显示：禁用定时自动即时存档）
+        if (!n64) {
         LinearLayout sw = new LinearLayout(this);
         sw.setOrientation(LinearLayout.HORIZONTAL);
         sw.setBackgroundColor(0xFFFFFFFF);
@@ -1314,7 +1342,7 @@ public class EmulatorActivity extends Activity {
         for (int slot = 1; slot <= 3; slot++) {
             body.addView(saveSlotRow("存档位 " + slot, statePath(slot), false), wrapMatch(dp(6)));
         }
-        if (!nds) body.addView(saveSlotRow("自动存档", autoStatePath(), true), wrapMatch(dp(8)));
+        if (!n64) body.addView(saveSlotRow("自动存档", autoStatePath(), true), wrapMatch(dp(8)));
 
         TextView expImp = new TextView(this);
         expImp.setText("导出 / 导入（.ss 存档文件，用于备份或换设备）");
@@ -1488,49 +1516,51 @@ public class EmulatorActivity extends Activity {
                     });
         }
 
-        // NDS 渲染后端：RGB565 纹理 GPU 直出优先，花屏/黑屏可切「软件兼容」
-        if ("nds".equals(curPlatform)) {
-            addChipRow(body, "NDS 渲染后端", new String[]{"GPU 直出", "软件兼容"},
-                    prefs.getBoolean("ndsHw", true) ? 0 : 1, v -> {
-                        prefs.edit().putBoolean("ndsHw", v == 0).apply();
-                        Toast.makeText(this, v == 0 ? "GPU 直出：RGB565 纹理上传 + GLES 着色器上屏（下次进入游戏生效）"
-                                : "软件兼容：Canvas 软件绘制（下次进入游戏生效）",
+        // N64（mupen64plus-next + GLideN64）：核心在 GPU 上渲染到离屏 FBO，桥接层 blit 到窗口上屏
+        if ("n64".equals(curPlatform)) {
+            addChipRow(body, "N64 CPU 核心", new String[]{"动态重编译 JIT", "缓存解释器"},
+                    prefs.getBoolean("n64Dynarec", true) ? 0 : 1, v -> {
+                        prefs.edit().putBoolean("n64Dynarec", v == 0).apply();
+                        Toast.makeText(this, v == 0 ? "动态重编译：ARM 实时翻译 N64 指令，速度最快（下次进入游戏生效）"
+                                : "缓存解释器：兼容性最好但较慢（下次进入游戏生效）",
                                 Toast.LENGTH_SHORT).show();
                         refreshPanel();
                     });
-        }
-        if ("nds".equals(curPlatform)) {
-            // armeabi-v7a 的 melonDS 0.9.3 核心未编译 JIT（只有解释器），
-            // 真正能提速的是把 3D 软光栅放到第二个核心线程的「多线程渲染」。
-            addChipRow(body, "NDS 多线程渲染", new String[]{"开启", "关闭"},
-                    prefs.getBoolean("ndsThreaded", true) ? 0 : 1, v -> {
-                        prefs.edit().putBoolean("ndsThreaded", v == 0).apply();
-                        Toast.makeText(this, v == 0 ? "多线程渲染：3D 光栅化交给第二个 CPU 核心并行（默认，更流畅，下次进入游戏生效）"
-                                : "单线程渲染：兼容性最好（下次进入游戏生效）",
+            addChipRow(body, "N64 渲染分辨率", new String[]{"640x480 标准", "320x240 省性能"},
+                    prefs.getBoolean("n64LowRes", false) ? 1 : 0, v -> {
+                        prefs.edit().putBoolean("n64LowRes", v == 1).apply();
+                        Toast.makeText(this, v == 1 ? "320x240：GPU 填充量降到 1/4，帧率更稳（下次进入游戏生效）"
+                                : "640x480：画面更清晰（下次进入游戏生效）",
                                 Toast.LENGTH_SHORT).show();
                         refreshPanel();
                     });
-            boolean proc64 = android.os.Build.VERSION.SDK_INT >= 23 && android.os.Process.is64Bit();
-            if (proc64) {
-                addChipRow(body, "NDS CPU 模式", new String[]{"JIT 加速", "兼容解释器"},
-                        prefs.getBoolean("ndsJit", true) ? 0 : 1, v -> {
-                            prefs.edit().putBoolean("ndsJit", v == 0).apply();
-                            Toast.makeText(this, v == 0 ? "JIT 加速：流畅度大幅提升（如白屏/花屏请切回兼容解释器，下次进入游戏生效）"
-                                    : "兼容解释器：速度较慢但最稳定（下次进入游戏生效）",
-                                    Toast.LENGTH_SHORT).show();
-                            refreshPanel();
-                        });
-            } else {
-                TextView ndsNote = new TextView(this);
-                ndsNote.setText("当前系统为 32 位（armeabi-v7a），内置 melonDS 0.9.3 核心没有 JIT 编译器，"
-                        + "只能解释执行 + 软件光栅化，因此大型 3D 游戏很难达到 PSP 的帧率；"
-                        + "已默认开启「多线程渲染」尽量利用两个 CPU 核心。");
-                ndsNote.setTextColor(Color.parseColor("#5A5B68"));
-                ndsNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                ndsNote.setLineSpacing(dp(2), 1f);
-                ndsNote.setPadding(dp(4), 0, dp(4), dp(8));
-                body.addView(ndsNote, wrapMatch());
-            }
+            addChipRow(body, "N64 多线程渲染", new String[]{"开启", "关闭"},
+                    prefs.getBoolean("n64Threaded", false) ? 0 : 1, v -> {
+                        prefs.edit().putBoolean("n64Threaded", v == 0).apply();
+                        Toast.makeText(this, v == 0 ? "多线程渲染：模拟与 GL 渲染分两个核心并行，帧率更高但增加输入延迟（下次生效）"
+                                : "单线程渲染：输入更跟手（下次进入游戏生效）",
+                                Toast.LENGTH_SHORT).show();
+                        refreshPanel();
+                    });
+            // 重置 GPU 直出：清零崩溃探针（.hw_probe / 崩溃日志），下次进入游戏重新尝试硬件渲染
+            addChipRow(body, "N64 GPU 直出（异常时重置重试）", new String[]{"GPU 直出"},
+                    0, v -> {
+                        MgbaCore.nativeSetHwRender(2);
+                        File probe = new File(new File(getExternalFilesDir(null), "ppsspp"), ".hw_probe");
+                        if (probe.exists()) probe.delete();
+                        Toast.makeText(this, "已重置 GPU 渲染探针：下次进入游戏重新建立 GLES 直出（N64 必须 GPU 渲染）",
+                                Toast.LENGTH_SHORT).show();
+                        refreshPanel();
+                    });
+            TextView n64Note = new TextView(this);
+            n64Note.setText("N64 采用 mupen64plus-next 核心 + GLideN64 GPU 渲染：画面由 GPU 直接渲染并上屏，"
+                    + "与 GBA/PSP 同为零 CPU 拷贝直出。若出现卡顿可试「320x240」或开启「多线程渲染」；"
+                    + "若花屏/闪退请把 CPU 核心切回「缓存解释器」。");
+            n64Note.setTextColor(Color.parseColor("#5A5B68"));
+            n64Note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            n64Note.setLineSpacing(dp(2), 1f);
+            n64Note.setPadding(dp(4), 0, dp(4), dp(8));
+            body.addView(n64Note, wrapMatch());
         }
 
         // GBA/GB 渲染后端（仅非 libretro 平台生效）
@@ -1890,7 +1920,7 @@ public class EmulatorActivity extends Activity {
     private void saveStateTo(String path) {
         File f = new File(path);
         if (f.getParentFile() != null) f.getParentFile().mkdirs();
-        // 存档/读档在渲染线程执行，NDS 状态较大在弱 CPU 上可能耗时一两秒；
+        // 存档/读档在渲染线程执行，N64 状态约 17MB 在弱 CPU 上可能耗时数秒；
         // 不能阻塞 UI 线程（否则点按钮像卡死没反应），后台等待并回主线程反馈。
         Toast.makeText(this, "正在存档…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
@@ -1922,8 +1952,8 @@ public class EmulatorActivity extends Activity {
     private void scheduleAutoSave() {
         if (autoSaveTask != null) handler.removeCallbacks(autoSaveTask);
         // PSP 用游戏内记忆棒存档，不写 libretro 即时存档（读档会崩）；
-        // NDS 整机状态数 MB，定时序列化会让游戏周期性卡住数秒，故不启用定时自动即时存档
-        if ("psp".equals(curPlatform) || "nds".equals(curPlatform)) return;
+        // N64 整机状态约 17MB，定时序列化会让游戏周期性卡住数秒，故不启用定时自动即时存档
+        if ("psp".equals(curPlatform) || "n64".equals(curPlatform)) return;
         if (!prefs.getBoolean("autosave", true)) return;
         autoSaveTask = new Runnable() {
             @Override
@@ -2003,7 +2033,7 @@ public class EmulatorActivity extends Activity {
         // 投影仪是专用游戏屏：手机当手柄时本 App 必然失去焦点，
         // 这里绝不能暂停核心，否则游戏时间冻结、虚拟按键全部失效。
         // 只在真正暂停菜单时由 setPaused 控制。
-        if (!"psp".equals(curPlatform) && !"nds".equals(curPlatform)
+        if (!"psp".equals(curPlatform) && !"n64".equals(curPlatform)
                 && prefs.getBoolean("autosave", true)) {
             // 退出/切后台时同步落盘（走渲染线程队列，避免与 C.run() 并发），
             // 等待渲染线程完成，确保 onDestroy 停止线程前进度一定写入。

@@ -1,10 +1,10 @@
-// Generic libretro backend (PSP / PS1 / NDS), dlopen'd per-ROM.
+// Generic libretro backend (PSP / PS1 / N64), dlopen'd per-ROM.
 // Mirrors the mGBA bridge surface (psp_* names kept for zero-change routing in
 // mgba_jni.c). Software/CPU XRGB8888 frames feed the same Canvas/MJPEG path.
 //
-//  PSP (.iso/.cso/.zso/.pbp/.elf/.prx) -> libretro.so       (PPSSPP, soft render)
+//  PSP (.iso/.cso/.zso/.pbp/.elf/.prx) -> libretro.so       (PPSSPP, GLES direct)
 //  PS1 (.bin/.cue/.chd/.ccd/.img/.toc/.m3u) -> libpsxcore.so (PCSX ReARMed, HLE BIOS)
-//  NDS (.nds/.ds/.srl) -> libndscore.so                      (melonDS, FreeBIOS)
+//  N64 (.n64/.z64/.v64) -> libn64core.so                     (mupen64plus-next, GLideN64 GLES direct)
 #include <jni.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -32,7 +32,7 @@
 
 static int64_t psp_now_ms(void);
 
-typedef enum { LR_PSP = 0, LR_PS1 = 1, LR_NDS = 2 } LrPlatform;
+typedef enum { LR_PSP = 0, LR_PS1 = 1, LR_N64 = 2 } LrPlatform;
 
 // libretro joypad ids (libretro.h)
 // A=8(circle), B=0(cross), X=9(triangle), Y=1(square), L=10,R=11,
@@ -76,6 +76,8 @@ static struct {
     bool (*serialize)(void*, size_t);
     bool (*unserialize)(const void*, size_t);
     unsigned (*get_region)(void);
+    void* (*get_memory_data)(unsigned);
+    size_t (*get_memory_size)(unsigned);
 } C;
 
 static struct {
@@ -116,8 +118,20 @@ static struct {
 #define PSP_FAST_MEMORY (sizeof(void*) == 4 ? "disabled" : "enabled")
 
 static int sPerfMode = 0;
-static bool sNdsJit = true;   // NDS melonDS CPU：true=JIT 加速，false=兼容解释器
-static bool sNdsThreaded = true; // NDS melonDS 多线程软件渲染（3D 光栅线程）
+// N64 (mupen64plus-next) 选项：
+//  sN64Dynarec  = true  → dynamic_recompiler（ARMv7 动态重编译 JIT，最快）；
+//                 false → cached_interpreter（兼容解释器，最稳但慢）
+//  sN64Threaded = true  → GLideN64 ThreadedRenderer（模拟与 GL 分两个核心并行，降延迟换取流畅）
+//  sN64LowRes   = true  → 4:3 渲染分辨率降到 320x240（GPU 填充压力降到 1/4）
+static bool sN64Dynarec = true;
+static bool sN64Threaded = false;
+static bool sN64LowRes = false;
+// N64 SRAM/EEPROM/FlashRAM/Controller Pak（核心整体暴露为一个 save_memory_data 块）
+static void* sSramPtr = NULL;
+static size_t sSramLen = 0;
+static uint8_t* sSramSnap = NULL;
+static char sSramPath[1100] = {0};
+static int64_t sSramNextMs = 0;
 
 void psp_set_perf_mode(int mode) {
     if (mode < 0) mode = 0;
@@ -132,8 +146,9 @@ int psp_get_perf_mode(void) { return sPerfMode; }
 // 若设备 EGL 创建失败或核心未接受 HW_RENDER，自动降级回软件渲染。
 static int sWantHw = 1; // 默认尝试硬件渲染；可通过设置/API 关闭以回退软件兼容模式
 void psp_reset_hw_probe(void); // 前置声明：on==2 时重置崩溃探针并重试硬件
-void psp_set_nds_jit(int on) { sNdsJit = on != 0; }
-void psp_set_nds_threaded(int on) { sNdsThreaded = on != 0; }
+void psp_set_n64_cpu(int on) { sN64Dynarec = on != 0; }
+void psp_set_n64_threaded(int on) { sN64Threaded = on != 0; }
+void psp_set_n64_lowres(int on) { sN64LowRes = on != 0; }
 
 void psp_set_hw_render(int on) {
     if (on == 2) { psp_reset_hw_probe(); return; } // 用户主动重试硬件渲染
@@ -440,6 +455,12 @@ static void (*lr_get_proc_address(const char* name))(void) {
 // 外部 FBO 有隐含假设（stencil/attachment/glDrawBuffers），在 Mali-G51 上触发空指针，
 // 因此回到 fb=0 这条已验证稳定的核心路径。
 static uintptr_t lr_get_current_framebuffer(void) {
+    // N64 (mupen64plus-next/GLideN64)：glsm 在 glsm_state_setup 里会对 get_current_framebuffer()
+    // 的返回值做 glGetFramebufferAttachmentParameteriv；GLES 对默认帧缓冲 0 做该查询是非法操作，
+    // 会留下未初始化的栈垃圾。因此 N64 返回桥自建的离屏 FBO（颜色纹理 + 16 位深度），
+    // 核心整帧渲染到该 FBO，帧边界由桥 blit 到窗口默认帧缓冲并 eglSwapBuffers（全程 GPU）。
+    // PSP 仍返回 0（PPSSPP 自身渲染到 fb 0，v6.9/v7.3 已验证稳定）。
+    if (P.platform == LR_N64 && H.fbo) return (uintptr_t) H.fbo;
     return 0;
 }
 
@@ -594,6 +615,56 @@ static bool fbo_create(int w, int h) {
     LOGI("FBO %dx%d ready", w, h);
     return true;
 }
+// ---------- N64 帧边界：离屏 FBO → 窗口默认帧缓冲（全 GPU） ----------
+// 核心（GLideN64）把整帧渲染到桥提供的离屏 FBO(H.fbo)，这里用 blit 着色器把它按
+// 画面自身宽高比等比居中铺到窗口默认帧缓冲（全屏 SurfaceView 为 16:9 时 4:3 画面两侧留黑边），
+// 随后 eglSwapBuffers 上屏。全程 GPU，零 CPU 像素拷贝/回读。
+static void n64_blit_to_window(int ww, int wh) {
+    if (ww <= 0 || wh <= 0 || H.fboW <= 0 || H.fboH <= 0) return;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_FALSE);
+    glViewport(0, 0, ww, wh);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    int dw = ww, dh = (int) ((long long) ww * H.fboH / H.fboW);
+    if (dh > wh) { dh = wh; dw = (int) ((long long) wh * H.fboW / H.fboH); }
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    int dx = (ww - dw) / 2, dy = (wh - dh) / 2;
+    glViewport(dx, dy, dw, dh);
+    glUseProgram(H.blitProg);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, H.fboTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glUniform1i(H.blitTexLoc, 0);
+    static const GLfloat quad[] = {
+        -1.f, -1.f, 0.f, 0.f,
+         1.f, -1.f, 1.f, 0.f,
+        -1.f,  1.f, 0.f, 1.f,
+         1.f,  1.f, 1.f, 1.f,
+    };
+    glEnableVertexAttribArray((GLuint) H.blitPosLoc);
+    glEnableVertexAttribArray((GLuint) H.blitUvLoc);
+    glVertexAttribPointer((GLuint) H.blitPosLoc, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), quad);
+    glVertexAttribPointer((GLuint) H.blitUvLoc, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), quad + 2);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDisableVertexAttribArray((GLuint) H.blitPosLoc);
+    glDisableVertexAttribArray((GLuint) H.blitUvLoc);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glUseProgram(0);
+    glViewport(0, 0, ww, wh);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
 // v7.3 帧边界呈现：核心已把整帧渲染到默认帧缓冲 0（窗口 surface），
 // 只需 eglSwapBuffers 上屏。零 FBO / 零 blit / 零 GL 状态改动 / 零 CPU 回读。
 static void hw_direct_present(unsigned gameW, unsigned gameH) {
@@ -611,6 +682,11 @@ static void hw_direct_present(unsigned gameW, unsigned gameH) {
     eglQuerySurface(H.dpy, H.surf, EGL_HEIGHT, &wh);
     if (ww <= 0 || wh <= 0) return;
     H.winW = ww; H.winH = wh;
+    // N64：核心渲染在离屏 FBO（4:3 例如 640x480），先 blit 到窗口默认帧缓冲（按 4:3 居中
+    // 黑边适配 16:9 全屏 SurfaceView），再回读预览 / eglSwapBuffers。
+    if (P.platform == LR_N64 && H.fbo && H.blitProg && H.fboTex) {
+        n64_blit_to_window(ww, wh);
+    }
     // v7.13：手机预览。仅当手机端正在拉流（Java 侧 nativeSetPreviewWant(true)）时，
     // 在 eglSwapBuffers 之前回读一帧默认帧缓冲（约 8fps）。此时上下文/渲染结果确定，
     // 且不改变任何核心 GL 状态；手机不观看时零开销。
@@ -644,11 +720,26 @@ void psp_detach_window(void) {
 static bool hw_direct_setup(void) {
     STAGE("direct:setup");
     if (!H.eglReady || !H.win) return false;
-    // 窗口 buffer 尺寸锁定为 PSP 原生分辨率（480x272），与核心输出一致，
-    // 核心 glViewport 铺满整个窗口；SurfaceFlinger 负责按 SurfaceView 比例拉伸上屏。
-    int w = (P.vw >= 16 && P.vh >= 16) ? (int) P.vw : 480;
-    int h = (P.vw >= 16 && P.vh >= 16) ? (int) P.vh : 272;
-    ANativeWindow_setBuffersGeometry(H.win, w, h, 0);
+    int w, h;
+    if (P.platform == LR_N64) {
+        // N64：窗口缓冲取 SurfaceView 自身像素尺寸（通常是 1280x720 / 1920x1080），
+        // 核心只渲染 640x480 到离屏 FBO，再 blit 到窗口默认帧缓冲（4:3 居中留黑边）。
+        w = ANativeWindow_getWidth(H.win);
+        h = ANativeWindow_getHeight(H.win);
+        if (w < 64 || h < 64) { w = 1280; h = 720; }
+        if (w > 1920) { h = (int) ((long long) h * 1920 / w); w = 1920; }
+        if (h & 1) h++;
+        ANativeWindow_setBuffersGeometry(H.win, w, h, 0);
+        H.fboW = (P.vw >= 16 && P.vh >= 16) ? (int) P.vw : 640;
+        H.fboH = (P.vw >= 16 && P.vh >= 16) ? (int) P.vh : 480;
+    } else {
+        // PSP：窗口 buffer 尺寸锁定为原生分辨率（480x272），与核心输出一致，
+        // 核心 glViewport 铺满整个窗口；SurfaceFlinger 负责按 SurfaceView 比例拉伸上屏。
+        w = (P.vw >= 16 && P.vh >= 16) ? (int) P.vw : 480;
+        h = (P.vw >= 16 && P.vh >= 16) ? (int) P.vh : 272;
+        ANativeWindow_setBuffersGeometry(H.win, w, h, 0);
+        H.fboW = w; H.fboH = h;
+    }
     EGLSurface winSurf = eglCreateWindowSurface(H.dpy, H.cfg, H.win, NULL);
     if (winSurf == EGL_NO_SURFACE) {
         LOGE("direct: eglCreateWindowSurface failed 0x%x", eglGetError());
@@ -671,7 +762,6 @@ static bool hw_direct_setup(void) {
     H.surf = winSurf;
     H.direct = true;
     H.frameReady = false;
-    H.fboW = w; H.fboH = h;
     // v7.13 手机预览回读缓冲（窗口尺寸）
     free(H.prevBuf);
     H.prevBuf = (uint8_t*) malloc((size_t) w * (size_t) h * 4);
@@ -681,7 +771,8 @@ static bool hw_direct_setup(void) {
     H.prevNextMs = 0;
     // 窗口 surface 已切换，必须让核心重建 GL 资源（ContextReset）
     H.hwActive = false;
-    LOGI("PSP GPU direct ready (fb=0): %dx%d renderer=%s", w, h, H.renderer);
+    LOGI("GPU direct ready (%s): win=%dx%d fbo=%dx%d renderer=%s",
+         P.platform == LR_N64 ? "n64" : "psp", w, h, H.fboW, H.fboH, H.renderer);
     return true;
 }
 
@@ -809,7 +900,7 @@ static const char* fix_retry_path(void) {
 // 之前执行，一旦该帧末尾没有活动的 GLRenderStep（flush/readback 后 curRenderStep_=nullptr），
 // CopyToOutput 首行 draw_->SetScissorRect(0,0,480,272) 必然空指针崩溃。
 // 修复：始终上报 disabled，让核心走标准有缓冲渲染（内部 FBO → BackBuffer 绑定后 CopyToOutput）。
-#define FIX_RETRY_VER "7.30"
+#define FIX_RETRY_VER "7.31"
 static bool fix_retry_used(void) {
     const char* p = fix_retry_path();
     if (!p) return false;
@@ -856,6 +947,18 @@ static bool hw_ensure(void) {
         return false;
     }
     if (H.hwActive) return true;
+    if (P.platform == LR_N64) {
+        // N64(GLideN64)：核心渲染到桥提供的离屏 FBO。必须在 context_reset 之前建好 FBO
+        // 与 blit 着色器——glsm_state_setup 会在此刻调用 get_current_framebuffer() 并读取附件。
+        if (!H.fbo && !fbo_create((int) P.vw, (int) P.vh)) {
+            LOGE("N64: FBO create failed");
+            return false;
+        }
+        if (!H.blitProg && !blit_program_init()) {
+            LOGE("N64: blit program init failed");
+            return false;
+        }
+    }
     STAGE("hw:context_reset");
     if (H.cb.context_reset) H.cb.context_reset();
     // 校验核心确实建立了可用 GL 上下文：若 glGetString 返回空，说明驱动/函数指针
@@ -899,8 +1002,8 @@ static bool ext_is(const char* path, const char* const* exts) {
 static LrPlatform detect_platform(const char* path) {
     static const char* const psp[] = {"iso","cso","zso","pbp","elf","prx",NULL};
     static const char* const ps1[] = {"bin","cue","chd","ccd","img","toc","m3u",NULL};
-    static const char* const nds[] = {"nds","ds","srl",NULL};
-    if (ext_is(path, nds)) return LR_NDS;
+    static const char* const n64[] = {"n64","z64","v64",NULL};
+    if (ext_is(path, n64)) return LR_N64;
     if (ext_is(path, psp)) return LR_PSP;
     if (ext_is(path, ps1)) return LR_PS1;
     return LR_PSP; // default
@@ -909,7 +1012,7 @@ static LrPlatform detect_platform(const char* path) {
 static const char* core_so_name(LrPlatform p) {
     switch (p) {
         case LR_PS1: return "libpsxcore.so";
-        case LR_NDS: return "libndscore.so";
+        case LR_N64: return "libn64core.so";
         default:     return "libretro.so";
     }
 }
@@ -932,7 +1035,7 @@ static void lr_video_refresh(const void* data, unsigned width, unsigned height, 
         P.vrCalls++;
         P.lastPitch = (unsigned) width * 4;
         snprintf(g_vdiag, sizeof(g_vdiag),
-                 "ver=7.30 direct=1 fbo=%dx%d win=%dx%d gles=%d hw=%d egl=%d cpu=%s fm=%s",
+                 "ver=7.31 direct=1 fbo=%dx%d win=%dx%d gles=%d hw=%d egl=%d cpu=%s fm=%s",
                  H.fboW, H.fboH, H.winW, H.winH, H.glesMajor,
                  H.hwActive ? 1 : 0, H.eglReady ? 1 : 0, PSP_CPU_CORE, PSP_FAST_MEMORY);
         // 稳定输出若干帧后确认硬件渲染可用，清除崩溃探针与崩溃现场
@@ -1040,6 +1143,46 @@ static void lr_input_poll(void) {
 static int16_t lr_input_state(unsigned port, unsigned device, unsigned index, unsigned id) {
     if (port != 0) return 0;
     uint32_t k = P.hwKeys | P.phoneKeys;
+    if (P.platform == LR_N64) {
+        // N64（核心 alt-map=True）按键翻译：
+        //  A=JOYPAD_B  B=JOYPAD_Y  C↑=JOYPAD_X  C↓=JOYPAD_A  C←=JOYPAD_L  C→=JOYPAD_R
+        //  L=JOYPAD_SELECT  Z=JOYPAD_L2  R=JOYPAD_R2  START=JOYPAD_START  方向键=JOYPAD 方向键
+        if (device == RETRO_DEVICE_JOYPAD && index == 0) {
+            uint32_t m = 0;
+            if (k & (1u << GB_KEY_A))        m |= 1u << RETRO_DEVICE_ID_JOYPAD_B;
+            if (k & (1u << GB_KEY_B))        m |= 1u << RETRO_DEVICE_ID_JOYPAD_Y;
+            if (k & (1u << GB_KEY_TRIANGLE)) m |= 1u << RETRO_DEVICE_ID_JOYPAD_X;
+            if (k & (1u << GB_KEY_SQUARE))   m |= 1u << RETRO_DEVICE_ID_JOYPAD_A;
+            if (k & (1u << GB_KEY_L))        m |= 1u << RETRO_DEVICE_ID_JOYPAD_SELECT;
+            if (k & (1u << GB_KEY_R))        m |= 1u << RETRO_DEVICE_ID_JOYPAD_R;
+            if (k & (1u << GB_KEY_SELECT))   m |= 1u << RETRO_DEVICE_ID_JOYPAD_L;
+            if (k & (1u << GB_KEY_L2))       m |= 1u << RETRO_DEVICE_ID_JOYPAD_L2;
+            if (k & (1u << GB_KEY_R2))       m |= 1u << RETRO_DEVICE_ID_JOYPAD_R2;
+            if (k & (1u << GB_KEY_START))    m |= 1u << RETRO_DEVICE_ID_JOYPAD_START;
+            if (k & (1u << GB_KEY_UP))       m |= 1u << RETRO_DEVICE_ID_JOYPAD_UP;
+            if (k & (1u << GB_KEY_DOWN))     m |= 1u << RETRO_DEVICE_ID_JOYPAD_DOWN;
+            if (k & (1u << GB_KEY_LEFT))     m |= 1u << RETRO_DEVICE_ID_JOYPAD_LEFT;
+            if (k & (1u << GB_KEY_RIGHT))    m |= 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT;
+            if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t) m;
+            return (int16_t) ((id < 32u) ? ((m >> id) & 1u) : 0u);
+        }
+        if (device == RETRO_DEVICE_ANALOG && index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
+            // 左摇杆（N64 Control Stick）：由方向键推导（满幅数字量），核心侧再按 deadzone 归一
+            if (id == RETRO_DEVICE_ID_ANALOG_X) {
+                int v = 0;
+                if (k & (1u << GB_KEY_RIGHT)) v += 32767;
+                if (k & (1u << GB_KEY_LEFT))  v -= 32767;
+                return (int16_t) v;
+            }
+            if (id == RETRO_DEVICE_ID_ANALOG_Y) {
+                int v = 0;
+                if (k & (1u << GB_KEY_DOWN)) v += 32767;
+                if (k & (1u << GB_KEY_UP))   v -= 32767;
+                return (int16_t) v;
+            }
+        }
+        return 0;
+    }
     if (device == RETRO_DEVICE_JOYPAD && index == 0) {
         switch (id) {
             case RETRO_DEVICE_ID_JOYPAD_A:      return (k >> GB_KEY_A) & 1;
@@ -1106,7 +1249,7 @@ static bool lr_environment(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: {
             enum retro_pixel_format* f = (enum retro_pixel_format*) data;
             if (*f == RETRO_PIXEL_FORMAT_XRGB8888) { P.pixelFormat = 1; return true; }
-            // melonDS (NDS) only supports RGB565 — accept and convert in video_refresh.
+            // RGB565（软件回退路径）accept and convert in video_refresh.
             if (*f == RETRO_PIXEL_FORMAT_RGB565) { P.pixelFormat = 2; return true; }
             return false;
         }
@@ -1158,25 +1301,36 @@ static bool lr_environment(unsigned cmd, void* data) {
                 else if (!strcmp(key, "ppsspp_detect_vsync_swap_interval")) v->value = "disabled";
                 else if (!strcmp(key, "ppsspp_vr_mode"))             v->value = "disabled";
                 else if (!strcmp(key, "ppsspp_cheats"))              v->value = "disabled";
-            } else if (P.platform == LR_NDS) {
-                // melonDS on TV-box ARM SoCs: its JIT frequently produces an
-                // all-white / blank frame, so keep it optional.
-                // 注意：armeabi-v7a 的 libndscore.so（melonDS 0.9.3）根本没有编译 JIT
-                // （二进制里没有 melonds_jit_* 选项也没有 JIT 字符串，仅有解释器），
-                // 所以 32 位机器上 melonds_jit_* 选项不会被核心查询，CPU 模式开关无效。
-                // Boot straight into the game (no real firmware is shipped in
-                // the APK, so the firmware menu would stall/white-screen).
-                if (!strcmp(key, "melonds_touch_mode"))         v->value = "Touch";
-                else if (!strcmp(key, "melonds_jit_enable"))    v->value = sNdsJit ? "enabled" : "disabled";
-                // 32 位进程禁用 FastMemory（地址空间/镜像映射与 PPSSPP 同类问题），
-                // 关闭 literal 优化（旧版 ARM JIT 有兼容性问题）；其余保持默认。
-                else if (!strcmp(key, "melonds_jit_fast_memory")) v->value = "disabled";
-                else if (!strcmp(key, "melonds_jit_literal_optimisations")) v->value = "disabled";
-                // 32 位环境唯一能实际提速的核心选项：把 3D 软光栅放到第二个 CPU 核心，
-                // 与主解释器线程并行（MStar 6A848 有 2×A73 + 2×A53）。
-                else if (!strcmp(key, "melonds_threaded_renderer")) v->value = sNdsThreaded ? "enabled" : "disabled";
-                else if (!strcmp(key, "melonds_boot_directly")) v->value = "enabled";
-                else if (!strcmp(key, "melonds_console_mode"))  v->value = "nds";
+            } else if (P.platform == LR_N64) {
+                // mupen64plus-next：GLideN64 GLES 渲染 + HLE RSP；性能相关选项由桥接层按设置覆盖。
+                // alt-map=True：独立 C 键映射（A/B/C←→↑↓/Z/L/R/START 各占一个 libretro 键，
+                // 与 Android 实体手柄/手机虚拟键一一对应，见 lr_input_state 的 N64 分支）。
+                if (!strcmp(key, "mupen64plus-rdp-plugin"))            v->value = "gliden64";
+                else if (!strcmp(key, "mupen64plus-rsp-plugin"))       v->value = "hle";
+                else if (!strcmp(key, "mupen64plus-cpucore")) {
+                    // 32 位 ARMv7 动态重编译（new dynarec）默认开启；若花屏/崩溃可切缓存解释器
+                    v->value = sN64Dynarec ? "dynamic_recompiler" : "cached_interpreter";
+                }
+                else if (!strcmp(key, "mupen64plus-ThreadedRenderer")) v->value = sN64Threaded ? "True" : "False";
+                // 4:3 渲染分辨率：默认 640x480（Mali-G51 适中）；320x240 把 GPU 填充压力降到 1/4
+                else if (!strcmp(key, "mupen64plus-43screensize"))     v->value = sN64LowRes ? "320x240" : "640x480";
+                else if (!strcmp(key, "mupen64plus-aspect"))           v->value = "4:3";
+                else if (!strcmp(key, "mupen64plus-EnableNativeResFactor")) v->value = "0";
+                else if (!strcmp(key, "mupen64plus-EnableFBEmulation")) v->value = "True";
+                else if (!strcmp(key, "mupen64plus-MultiSampling"))    v->value = "0";
+                else if (!strcmp(key, "mupen64plus-FXAA"))             v->value = "0";
+                else if (!strcmp(key, "mupen64plus-Framerate"))        v->value = "Original";
+                else if (!strcmp(key, "mupen64plus-FrameDuping"))      v->value = "False";
+                else if (!strcmp(key, "mupen64plus-EnableShadersStorage")) v->value = "True";
+                else if (!strcmp(key, "mupen64plus-EnableTextureCache")) v->value = "True";
+                else if (!strcmp(key, "mupen64plus-EnableLegacyBlending")) v->value = "False";
+                else if (!strcmp(key, "mupen64plus-EnableHWLighting")) v->value = "False";
+                else if (!strcmp(key, "mupen64plus-alt-map"))          v->value = "True";
+                else if (!strcmp(key, "mupen64plus-pak1"))             v->value = "memory";
+                else if (!strcmp(key, "mupen64plus-astick-deadzone"))  v->value = "15";
+                else if (!strcmp(key, "mupen64plus-astick-sensitivity")) v->value = "100";
+                // 部分游戏（如某些 ROM hack）需要可写 TLB 异常处理；保持核心默认（False）
+                else if (!strcmp(key, "mupen64plus-IgnoreTLBExceptions")) v->value = "False";
             }
             return v->value != NULL;
         }
@@ -1235,16 +1389,103 @@ static void load_sym(void* h) {
     L(set_video_refresh); L(set_audio_sample); L(set_audio_sample_batch);
     L(set_input_poll); L(set_input_state); L(set_controller_port_device);
     L(serialize_size); L(serialize); L(unserialize); L(get_region);
+    L(get_memory_data); L(get_memory_size);
 #undef L
+}
+
+// ---------- N64 存档介质持久化（SRAM / EEPROM / FlashRAM / Controller Pak） ----------
+// mupen64plus-next 把全部存档介质打包在 retro_get_memory_data(RETRO_MEMORY_SAVE_RAM)
+// 返回的单块内存里，但核心自身不落盘；由前端负责读写 <saveDir>/<rom 同名>.srm
+// （与桌面 mupen64plus 约定一致）。每 5 秒比对一次，有变化才写文件。
+static void n64_sram_path(char* out, size_t cap) {
+    if (!out || cap < 8) return;
+    out[0] = 0;
+    const char* slash = strrchr(P.romPath, '/');
+    const char* base = slash ? slash + 1 : P.romPath;
+    char name[256];
+    snprintf(name, sizeof(name), "%s", base);
+    char* dot = strrchr(name, '.');
+    if (dot && dot != name) *dot = 0;
+    const char* dir = P.saveDir[0] ? P.saveDir : NULL;
+    char rdir[512] = {0};
+    if (!dir && slash) {
+        size_t n = (size_t) (slash - P.romPath);
+        if (n < sizeof(rdir)) { memcpy(rdir, P.romPath, n); rdir[n] = 0; dir = rdir; }
+    }
+    if (!dir) dir = "/sdcard";
+    snprintf(out, cap, "%s/%s.srm", dir, name);
+}
+static void n64_sram_load(void) {
+    if (P.platform != LR_N64 || !C.get_memory_data || !C.get_memory_size) return;
+    sSramPtr = C.get_memory_data(RETRO_MEMORY_SAVE_RAM);
+    sSramLen = C.get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    free(sSramSnap); sSramSnap = NULL;
+    if (!sSramPtr || sSramLen == 0) { sSramPtr = NULL; sSramLen = 0; return; }
+    sSramSnap = (uint8_t*) malloc(sSramLen);
+    if (sSramSnap) memcpy(sSramSnap, sSramPtr, sSramLen);
+    char p[1100]; n64_sram_path(p, sizeof(p));
+    if (!p[0]) return;
+    FILE* f = fopen(p, "rb");
+    if (!f) { LOGI("n64 sram: no existing %s", p); return; }
+    fseek(f, 0, SEEK_END); long fsz = ftell(f); fseek(f, 0, SEEK_SET);
+    if (fsz > 0 && (size_t) fsz <= sSramLen) {
+        size_t r = fread(sSramPtr, 1, (size_t) fsz, f);
+        LOGI("n64 sram: loaded %u/%u bytes from %s (file=%ld)", (unsigned) r, (unsigned) sSramLen, p, fsz);
+        if (sSramSnap) memcpy(sSramSnap, sSramPtr, sSramLen);
+    } else {
+        LOGI("n64 sram: file size %ld vs mem %u mismatch, ignored", fsz, (unsigned) sSramLen);
+    }
+    fclose(f);
+}
+static void n64_sram_save(int force) {
+    if (P.platform != LR_N64 || !sSramPtr || !sSramLen || !sSramSnap) return;
+    if (!force) {
+        int64_t now = psp_now_ms();
+        if (now < sSramNextMs) return;
+        sSramNextMs = now + 5000;
+        if (memcmp(sSramPtr, sSramSnap, sSramLen) == 0) return;
+    }
+    char p[1100]; n64_sram_path(p, sizeof(p));
+    if (!p[0]) return;
+    FILE* f = fopen(p, "wb");
+    if (!f) { LOGE("n64 sram: open %s failed", p); return; }
+    size_t w = fwrite(sSramPtr, 1, sSramLen, f);
+    fclose(f);
+    if (w == sSramLen) {
+        memcpy(sSramSnap, sSramPtr, sSramLen);
+        LOGI("n64 sram: saved %u bytes -> %s", (unsigned) w, p);
+    }
 }
 
 static void psp_teardown(void) {
     if (C.h) {
+        if (P.inited && P.platform == LR_N64) {
+            // mupen64plus 的 ROM_CLOSE 会销毁 GLideN64 的 GL 资源，需要当前线程持有 EGL 上下文；
+            // 同时把尚未落盘的 SRAM/EEPROM/Controller Pak 存档刷到 .srm。
+            // 退出时窗口 surface 可能已被 surfaceDestroyed 释放，绑定失败则临时建 pbuffer 顶上。
+            if (H.eglReady && H.ctx != EGL_NO_CONTEXT) {
+                bool cur = false;
+                if (H.surf != EGL_NO_SURFACE)
+                    cur = eglMakeCurrent(H.dpy, H.surf, H.surf, H.ctx);
+                if (!cur) {
+                    const EGLint pa[] = { EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE };
+                    EGLSurface tmp = eglCreatePbufferSurface(H.dpy, H.cfg, pa);
+                    if (tmp != EGL_NO_SURFACE) {
+                        if (eglMakeCurrent(H.dpy, tmp, tmp, H.ctx)) H.surf = tmp;
+                        else eglDestroySurface(H.dpy, tmp);
+                    }
+                }
+            }
+            n64_sram_save(1);
+        }
         if (P.inited && C.unload_game) C.unload_game();
         if (P.inited && C.deinit) C.deinit();
         dlclose(C.h);
     }
     memset(&C, 0, sizeof(C));
+    sSramPtr = NULL; sSramLen = 0;
+    free(sSramSnap); sSramSnap = NULL;
+    sSramPath[0] = 0; sSramNextMs = 0;
     // 注意：此处绝不能清 .hw_probe 崩溃探针！psp_init() 每次都会先调用
     // psp_teardown()，若在这里清探针，则「崩溃→探针写入→重进清探针→再次崩溃」
     // 会无限循环。探针只在硬件稳定渲染 20 帧或用户主动重试时才清除。
@@ -1264,28 +1505,73 @@ bool psp_init(const char* romPath, const char* saveDir, const char* systemDir) {
     if (saveDir) snprintf(P.saveDir, sizeof(P.saveDir), "%s", saveDir);
     if (systemDir) snprintf(P.systemDir, sizeof(P.systemDir), "%s", systemDir);
     P.platform = detect_platform(romPath);
-    // 仅 PSP(PPSSPP) 启用 GLES 硬件渲染；PS1/NDS 核心无对应 GLES 桥接，保持软件渲染。
-    // 崩溃自愈：读取 .hw_probe 连续崩溃次数，达到 2 次则自动锁定软件避免反复闪退；
+    // PSP(PPSSPP) 与 N64(mupen64plus-next/GLideN64) 启用 GLES 硬件渲染；PS1(PCSX) 保持软件渲染。
+    // 崩溃自愈：读取 .hw_probe 连续崩溃次数，达到 2 次则自动锁定不启用硬件避免反复闪退；
     // 否则再给一次硬件机会并递增计数，硬件稳定后清零。
-    if (P.platform == LR_PSP && sWantHw) {
+    if ((P.platform == LR_PSP || P.platform == LR_N64) && sWantHw) {
         int probeFails = hw_probe_read(P.systemDir);
         // 上次若崩在已修复的 bug（读档裸跑 / 回读未绑上下文），与硬件渲染本身无关，
         // 不该被遗留探针锁死。只给一次干净机会（哨兵防无限闪退）：
         // 若新版仍崩在同一处，则不再清零，正常计数锁软件。
         if (probeFails >= 2 && crash_is_fixed_bug() && !fix_retry_used()) {
-            LOGI("PSP last crash was a fixed bug, grant one clean HW retry");
+            LOGI("last crash was a fixed bug, grant one clean HW retry");
             hw_probe_clear();
             crash_clear();
             fix_retry_mark();
             probeFails = 0;
         }
         if (probeFails >= 2) {
-            LOGE("PSP HW crashed %d times, lock to software; pick 硬件 GLES in settings to retry", probeFails);
+            LOGE("HW crashed %d times, lock HW off; pick GPU 直出 in settings to retry", probeFails);
         } else if (!hw_egl_create()) {
-            LOGE("PSP GLES unavailable, fallback to software rendering");
+            LOGE("GLES unavailable for platform %d", (int) P.platform);
         } else {
             hw_probe_write(P.systemDir, probeFails + 1);
         }
+    }
+    if (P.platform == LR_N64 && (!H.eglReady || !sWantHw)) {
+        snprintf(P.lastError, sizeof(P.lastError),
+                 "N64 核心需要 GPU(GLideN64) 渲染，但 EGL/GLES 初始化失败或被禁用；请在「画面」设置里点「GPU 直出」重试");
+        hw_egl_destroy();
+        return false;
+    }
+    // N64：mupen64plus 的 retro_load_game 会拷贝 game->data（ROM 全文件）并校验 payload，
+    // 必须由前端把 ROM 读入内存传进去（PSP/PS1 走光盘/文件路径，data 保持 NULL）。
+    void* romData = NULL;
+    size_t romSize = 0;
+    if (P.platform == LR_N64) {
+        FILE* rf = fopen(P.romPath, "rb");
+        if (!rf) {
+            snprintf(P.lastError, sizeof(P.lastError), "无法打开 N64 ROM 文件");
+            hw_egl_destroy();
+            return false;
+        }
+        fseek(rf, 0, SEEK_END);
+        long rsz = ftell(rf);
+        fseek(rf, 0, SEEK_SET);
+        if (rsz < 1024 || rsz > (96L << 20)) {
+            fclose(rf);
+            snprintf(P.lastError, sizeof(P.lastError),
+                     "N64 ROM 大小异常（%ld 字节），可能不是有效的 .n64/.z64/.v64 文件", rsz);
+            hw_egl_destroy();
+            return false;
+        }
+        romData = malloc((size_t) rsz);
+        if (!romData) {
+            fclose(rf);
+            snprintf(P.lastError, sizeof(P.lastError), "内存不足，无法载入 N64 ROM（%ld 字节）", rsz);
+            hw_egl_destroy();
+            return false;
+        }
+        size_t rd = fread(romData, 1, (size_t) rsz, rf);
+        fclose(rf);
+        if (rd != (size_t) rsz) {
+            free(romData);
+            snprintf(P.lastError, sizeof(P.lastError), "读取 N64 ROM 失败（不完整）");
+            hw_egl_destroy();
+            return false;
+        }
+        romSize = (size_t) rsz;
+        LOGI("n64 rom loaded to memory: %u bytes", (unsigned) romSize);
     }
     const char* soName = core_so_name(P.platform);
 
@@ -1307,6 +1593,7 @@ bool psp_init(const char* romPath, const char* saveDir, const char* systemDir) {
     }
     if (!h) {
         LOGE("cannot dlopen %s: %s", soName, dlerror());
+        free(romData);
         snprintf(P.lastError, sizeof(P.lastError),
                  "核心库 %s 加载失败（设备架构不匹配或缺少系统库）", soName);
         return false;
@@ -1316,6 +1603,7 @@ bool psp_init(const char* romPath, const char* saveDir, const char* systemDir) {
 
     if (!C.init || !C.run || !C.load_game || !C.set_environment) {
         LOGE("missing core functions");
+        free(romData);
         psp_teardown();
         snprintf(P.lastError, sizeof(P.lastError), "核心库 %s 缺少必要接口", soName);
         return false;
@@ -1328,9 +1616,8 @@ bool psp_init(const char* romPath, const char* saveDir, const char* systemDir) {
     C.set_input_poll(lr_input_poll);
     C.set_input_state(lr_input_state);
 
-    // 默认像素格式：melonDS(NDS) 仅 RGB565，其余 XRGB8888；core 若调用
-    // SET_PIXEL_FORMAT 会覆盖此值。
-    P.pixelFormat = (P.platform == LR_NDS) ? 2 : 1;
+    // 默认像素格式：XRGB8888（软件回退路径）；core 若调用 SET_PIXEL_FORMAT 会覆盖此值。
+    P.pixelFormat = 1;
 
     STAGE("core:init");
     C.init();
@@ -1344,28 +1631,33 @@ bool psp_init(const char* romPath, const char* saveDir, const char* systemDir) {
     struct retro_game_info gi;
     memset(&gi, 0, sizeof(gi));
     gi.path = P.romPath;
-    gi.data = NULL;
-    gi.size = 0;
+    gi.data = romData;
+    gi.size = romSize;
     gi.meta = NULL;
     STAGE("core:load_game");
     if (!C.load_game(&gi)) {
-        LOGE("retro_load_game failed for %s", P.romPath);
+        LOGI("retro_load_game failed for %s (platform=%d)", P.romPath, (int) P.platform);
+        free(romData);
         C.deinit(); P.inited = false;
         dlclose(C.h); C.h = NULL;
         snprintf(P.lastError, sizeof(P.lastError),
-                 "核心无法识别该游戏文件（格式不支持或文件不完整/损坏）");
+                 P.platform == LR_N64
+                 ? "N64 核心无法加载该 ROM（文件损坏/非 N64 ROM，或 GPU 渲染上下文创建失败）"
+                 : "核心无法识别该游戏文件（格式不支持或文件不完整/损坏）");
         return false;
     }
+    free(romData);
+    romData = NULL;
 
     struct retro_system_av_info av;
     memset(&av, 0, sizeof(av));
     if (C.get_system_av_info) C.get_system_av_info(&av);
-    unsigned w = av.geometry.base_width ? av.geometry.base_width : (P.platform == LR_NDS ? 256 : 320);
-    unsigned h2 = av.geometry.base_height ? av.geometry.base_height : (P.platform == LR_NDS ? 384 : 240);
+    unsigned w = av.geometry.base_width ? av.geometry.base_width : (P.platform == LR_N64 ? 640 : 320);
+    unsigned h2 = av.geometry.base_height ? av.geometry.base_height : (P.platform == LR_N64 ? 480 : 240);
     P.video = (uint32_t*) calloc((size_t) w * h2, sizeof(uint32_t));
     P.vw = w; P.vh = h2;
-    P.sampleRate = av.timing.sample_rate > 0 ? (int) av.timing.sample_rate
-                   : (P.platform == LR_NDS ? 32768 : 44100);
+    P.sampleRate = av.timing.sample_rate > 0 ? (int) av.timing.sample_rate : 44100;
+    if (P.platform == LR_N64) n64_sram_load();
     STAGE("core:up");
     LOGI("core up: platform=%d %ux%u rate=%d", (int) P.platform, w, h2, P.sampleRate);
     return true;
@@ -1395,7 +1687,7 @@ void psp_run_frame(void) {
     if (P.phoneKeys != 0 && (psp_now_ms() - P.phoneKeysAt) > 1200) P.phoneKeys = 0;
     STAGE("core:run");
     snprintf(g_vdiag, sizeof(g_vdiag),
-             "ver=7.30 direct=%d vr=%lu hw=%d egl=%d cpu=%s fm=%s gles=%d",
+             "ver=7.31 direct=%d vr=%lu hw=%d egl=%d cpu=%s fm=%s gles=%d",
              H.direct ? 1 : 0, P.vrCalls, H.hwActive ? 1 : 0, H.eglReady ? 1 : 0,
              PSP_CPU_CORE, PSP_FAST_MEMORY, H.glesMajor);
     C.run();
@@ -1405,46 +1697,22 @@ void psp_run_frame(void) {
         H.frameReady = false;
         hw_direct_present(P.vw, P.vh);
     }
+    if (P.platform == LR_N64) n64_sram_save(0);
 }
 
-int psp_video_width(void) { return (int) P.vw; }
-int psp_video_height(void) { return (int) P.vh; }
+// 直出模式下手机预览拉流用的是窗口尺寸（N64 为 16:9 窗口含 4:3 黑边，PSP 与游戏同尺寸），
+// 所以直出激活时宽高返回预览缓冲尺寸，与 nativeReadPreviewArgb 输出保持一致；
+// 非直出（软件回退）时仍返回核心画面尺寸，与 nativeReadFrameArgb 一致。
+int psp_video_width(void) {
+    return (H.direct && H.hwActive && H.prevBuf && H.prevW > 0) ? H.prevW : (int) P.vw;
+}
+int psp_video_height(void) {
+    return (H.direct && H.hwActive && H.prevBuf && H.prevH > 0) ? H.prevH : (int) P.vh;
+}
 bool psp_has_video(void) { return P.video != NULL; }
-
-// NDS 直出热路径不转 XRGB8888；软件回退 / 手机预览需要 ARGB 时按需把最新
-// RGB565 帧转换成 P.video（B,G,R,X 内存序，后续由 psp_read_frame_argb 映射到 ARGB）。
-static bool ensure_565_argb(void) {
-    if (!P.frame565 || P.f565W == 0 || P.f565H == 0) return false;
-    size_t need = (size_t) P.f565W * P.f565H;
-    if (!P.video || P.vw != P.f565W || P.vh != P.f565H) {
-        uint32_t* nb = (uint32_t*) realloc(P.video, need * sizeof(uint32_t));
-        if (!nb) return false;
-        P.video = nb;
-        P.vw = P.f565W;
-        P.vh = P.f565H;
-    }
-    for (unsigned y = 0; y < P.f565H; y++) {
-        const uint16_t* row = P.frame565 + (size_t) y * P.f565W;
-        uint32_t* dst = P.video + (size_t) y * P.f565W;
-        for (unsigned x = 0; x < P.f565W; x++) {
-            uint16_t px = row[x];
-            uint32_t r = (px >> 11) & 0x1Fu;
-            uint32_t g = (px >> 5) & 0x3Fu;
-            uint32_t b = px & 0x1Fu;
-            r = (r << 3) | (r >> 2);
-            g = (g << 2) | (g >> 4);
-            b = (b << 3) | (b >> 2);
-            dst[x] = (r << 16) | (g << 8) | b;
-        }
-    }
-    P.diagPixel = P.video[0];
-    P.f565Fresh = false;
-    return true;
-}
 
 // Convert XRGB8888 (memory B,G,R,X per 32-bit word) -> Android ARGB8888 int[].
 int psp_read_frame_argb(jint* dst, jsize cap) {
-    if (P.platform == LR_NDS && P.f565Fresh) ensure_565_argb();
     if (!P.video) return 0;
     jsize n = (jsize) P.vw * (jsize) P.vh;
     if (n > cap) n = cap;
@@ -1521,7 +1789,7 @@ bool psp_save_state(const char* path) {
     // 导致 sig=11 addr=0x8（反汇编已证实，且崩溃在核心内部同步发生、前端无法插入
     // context_reset 补救）。因此 PSP 禁用 libretro 即时存档，改用游戏原生记忆棒存档
     // （Memory Stick，P.saveDir/PSP/SAVEDATA），既不崩也保留游戏进度。
-    // PS1 / NDS 核心无此问题，继续走下方 savestate 逻辑。
+    // PS1 / N64 核心无此问题，继续走下方 savestate 逻辑。
     if (P.platform == LR_PSP) return false;
     if (!P.inited || !C.serialize || !C.serialize_size) return false;
     if (H.eglReady && H.hasCb) hw_ensure();
@@ -1542,6 +1810,7 @@ bool psp_save_state(const char* path) {
     size_t w2 = fwrite(buf, 1, sz, f);
     fclose(f);
     free(buf);
+    if (P.platform == LR_N64) n64_sram_save(1);
     return w1 == STATE_HDR_SIZE && w2 == sz;
 }
 
@@ -1585,13 +1854,15 @@ bool psp_load_state(const char* path) {
     bool ok = C.unserialize(buf, psz);
     free(buf);
     if (!ok) { g_lastStatePath[0] = 0; return false; }
-    // 关键修复：retro_unserialize 会销毁 PPSSPP 的 DrawContext(g_draw) 而硬件直出上下文下
-    // 可能未重建，导致下一次 C.run() 的 postshader SetScissorRect 解引用 NULL (addr=0x8)。
+    // 关键修复（仅 PPSSPP）：retro_unserialize 会销毁 PPSSPP 的 DrawContext(g_draw) 而硬件
+    // 直出上下文下可能未重建，导致下一次 C.run() 的 postshader SetScissorRect 解引用 NULL。
     // 强制让核心重建 GL 资源（重入 context_reset），补回 g_draw。
-    if (H.direct && H.hwActive) {
+    // mupen64plus 的 retro_unserialize 自带 GLideN64 状态恢复，不做此重入。
+    if (P.platform == LR_PSP && H.direct && H.hwActive) {
         H.hwActive = false;
         hw_ensure();
     }
+    if (P.platform == LR_N64) n64_sram_save(1);
     g_framesAfterLoad = 0;
     // 绝不能在此额外同步调用 C.run()：PPSSPP 的 retro_unserialize 已自带
     // EmuThreadPause()/EmuThreadStart() 恢复运行态；强行补跑一帧会在未就绪状态下崩溃。
@@ -1605,17 +1876,7 @@ void psp_reset(void) {
     C.reset();
 }
 
-bool psp_is_nds(void) { return P.platform == LR_NDS; }
-
-// NDS GPU 直出：把 melonDS 最新 RGB565 帧（上下屏/左右屏合并后的整幅画面）以
-// GL_UNSIGNED_SHORT_5_6_5 纹理上传，着色器完成缩放/锐化/扫描线/旋转后 eglSwapBuffers。
-// 返回 false 表示 EGL 直出不可用，由 Java 回退 Canvas 软件绘制。
-bool psp_nds_present(int filter, int sharp, int crt, int rotation) {
-    if (P.platform != LR_NDS) return false;
-    if (!P.frame565 || P.f565W == 0 || P.f565H == 0) return false;
-    return gba_gles_present_fmt(P.frame565, (int) P.f565W, (int) P.f565H, 1,
-                                filter, sharp, crt, rotation);
-}
+bool psp_is_n64(void) { return P.platform == LR_N64; }
 
 // 最近一次加载失败原因（成功时为 ""）
 const char* psp_last_error(void) { return P.lastError; }
@@ -1632,11 +1893,12 @@ const char* psp_diag(void) {
              hw_probe_read(P.systemDir), sWantHw, fix_retry_used() ? 1 : 0,
              H.renderer);
     if (n > 0 && n < (int) sizeof(buf)) {
-        if (P.platform == LR_NDS) {
-            // NDS：追加 RGB565 帧尺寸、多线程渲染开关与 GPU 直出状态
+        if (P.platform == LR_N64) {
+            // N64：追加 GLideN64 选项状态、CPU 核心、FBO/blit 与 SRAM 状态
             snprintf(buf + n, sizeof(buf) - (size_t) n,
-                     " nds565=%ux%u thr=%d gpu=[%s] stage=%s",
-                     P.f565W, P.f565H, sNdsThreaded ? 1 : 0, gba_gles_info(), g_stage);
+                     " n64 dyna=%d thr=%d lowres=%d fbo=%dx%d blit=%d sram=%u stage=%s",
+                     sN64Dynarec ? 1 : 0, sN64Threaded ? 1 : 0, sN64LowRes ? 1 : 0,
+                     H.fboW, H.fboH, H.blitProg ? 1 : 0, (unsigned) sSramLen, g_stage);
         } else {
             snprintf(buf + n, sizeof(buf) - (size_t) n, " stage=%s", g_stage);
         }
