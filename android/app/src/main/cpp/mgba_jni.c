@@ -50,6 +50,7 @@ extern const char* psp_crash_report(void);
 extern void psp_set_perf_mode(int mode);
 extern int psp_get_perf_mode(void);
 extern void psp_set_hw_render(int on);
+extern void psp_set_nds_jit(int on);
 extern int psp_get_hw_render(void);
 extern const char* psp_hw_renderer(void);
 extern void psp_attach_window(void* nativeWindow);
@@ -461,6 +462,11 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeSetPerfMode(JNIEnv* env, jobje
 JNIEXPORT jint JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeGetPerfMode(JNIEnv* env, jobject thiz) {
     return psp_get_perf_mode();
+}
+
+JNIEXPORT void JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativeSetNdsJit(JNIEnv* env, jobject thiz, jboolean on) {
+    psp_set_nds_jit(on ? 1 : 0);
 }
 
 JNIEXPORT void JNICALL

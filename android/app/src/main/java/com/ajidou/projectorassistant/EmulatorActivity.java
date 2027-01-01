@@ -220,6 +220,7 @@ public class EmulatorActivity extends Activity {
                 // EGL 窗口上屏，免掉逐像素转 ARGB、int[] 拷贝、Bitmap.setPixels 与 Canvas 拉伸；
                 // EGL 不可用时 nativePresent 返回 false，自动回退 Canvas 软件绘制。
                 boolean ndsHw = prefs.getBoolean("ndsHw", true);
+                MgbaCore.nativeSetNdsJit(prefs.getBoolean("ndsJit", true));
                 EmuRenderer.setDirectHw(ndsHw);
                 EmuRenderer.setDirectGba(ndsHw);
                 if (ndsHw) FrameCache.setTargetFps(6); // 直出模式：仅手机手柄页打开时按 ~6fps 推预览
@@ -257,8 +258,10 @@ public class EmulatorActivity extends Activity {
         loadSettings();
         buildUi();
 
-        // 自动读档：PSP 用游戏内记忆棒存档（libretro 即时读档在硬件直出下必崩），跳过
-        if (!"psp".equals(curPlatform) && prefs.getBoolean("autosave", true)
+        // 自动读档：PSP 用游戏内记忆棒存档（libretro 即时读档在硬件直出下必崩），
+        // NDS 状态体积大（数 MB），读写会造成数秒卡顿，跳过自动即时存档/读档
+        if (!"psp".equals(curPlatform) && !"nds".equals(curPlatform)
+                && prefs.getBoolean("autosave", true)
                 && new File(autoStatePath()).exists()) {
             final String autoPath = autoStatePath();
             // 渲染线程在 surfaceCreated 后才启动，等核心预热若干帧（boot 完成）后再读档
@@ -1271,7 +1274,18 @@ public class EmulatorActivity extends Activity {
             body.addView(path, wrapMatch());
             return;
         }
-        // autosave switch row
+        boolean nds = "nds".equals(curPlatform);
+        if (nds) {
+            TextView ndsTip = new TextView(this);
+            ndsTip.setText("NDS 整机即时状态有数 MB，定时自动存档会造成明显卡顿，已改为仅手动存档"
+                    + "（游戏内正常存档不受影响）。下面 3 个槽位可随时存/读。");
+            ndsTip.setTextColor(Color.parseColor("#5A5B68"));
+            ndsTip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            ndsTip.setPadding(dp(4), 0, dp(4), dp(8));
+            body.addView(ndsTip, wrapMatch());
+        }
+        // autosave switch row（NDS 不显示：禁用定时自动即时存档）
+        if (!nds) {
         LinearLayout sw = new LinearLayout(this);
         sw.setOrientation(LinearLayout.HORIZONTAL);
         sw.setBackgroundColor(0xFFFFFFFF);
@@ -1293,12 +1307,13 @@ public class EmulatorActivity extends Activity {
         sw.addView(swl);
         sw.addView(cb);
         body.addView(sw, wrapMatch());
+        }
 
         // 3 个手动槽位 + 自动存档
         for (int slot = 1; slot <= 3; slot++) {
             body.addView(saveSlotRow("存档位 " + slot, statePath(slot), false), wrapMatch(dp(6)));
         }
-        body.addView(saveSlotRow("自动存档", autoStatePath(), true), wrapMatch(dp(8)));
+        if (!nds) body.addView(saveSlotRow("自动存档", autoStatePath(), true), wrapMatch(dp(8)));
 
         TextView expImp = new TextView(this);
         expImp.setText("导出 / 导入（.ss 存档文件，用于备份或换设备）");
@@ -1479,6 +1494,16 @@ public class EmulatorActivity extends Activity {
                         prefs.edit().putBoolean("ndsHw", v == 0).apply();
                         Toast.makeText(this, v == 0 ? "GPU 直出：RGB565 纹理上传 + GLES 着色器上屏（下次进入游戏生效）"
                                 : "软件兼容：Canvas 软件绘制（下次进入游戏生效）",
+                                Toast.LENGTH_SHORT).show();
+                        refreshPanel();
+                    });
+        }
+        if ("nds".equals(curPlatform)) {
+            addChipRow(body, "NDS CPU 模式", new String[]{"JIT 加速", "兼容解释器"},
+                    prefs.getBoolean("ndsJit", true) ? 0 : 1, v -> {
+                        prefs.edit().putBoolean("ndsJit", v == 0).apply();
+                        Toast.makeText(this, v == 0 ? "JIT 加速：流畅度大幅提升（如白屏/花屏请切回兼容解释器，下次进入游戏生效）"
+                                : "兼容解释器：速度较慢但最稳定（下次进入游戏生效）",
                                 Toast.LENGTH_SHORT).show();
                         refreshPanel();
                     });
@@ -1872,8 +1897,9 @@ public class EmulatorActivity extends Activity {
 
     private void scheduleAutoSave() {
         if (autoSaveTask != null) handler.removeCallbacks(autoSaveTask);
-        // PSP 用游戏内记忆棒存档，不写 libretro 即时存档（读档会崩）
-        if ("psp".equals(curPlatform)) return;
+        // PSP 用游戏内记忆棒存档，不写 libretro 即时存档（读档会崩）；
+        // NDS 整机状态数 MB，定时序列化会让游戏周期性卡住数秒，故不启用定时自动即时存档
+        if ("psp".equals(curPlatform) || "nds".equals(curPlatform)) return;
         if (!prefs.getBoolean("autosave", true)) return;
         autoSaveTask = new Runnable() {
             @Override
@@ -1953,7 +1979,8 @@ public class EmulatorActivity extends Activity {
         // 投影仪是专用游戏屏：手机当手柄时本 App 必然失去焦点，
         // 这里绝不能暂停核心，否则游戏时间冻结、虚拟按键全部失效。
         // 只在真正暂停菜单时由 setPaused 控制。
-        if (!"psp".equals(curPlatform) && prefs.getBoolean("autosave", true)) {
+        if (!"psp".equals(curPlatform) && !"nds".equals(curPlatform)
+                && prefs.getBoolean("autosave", true)) {
             // 退出/切后台时同步落盘（走渲染线程队列，避免与 C.run() 并发），
             // 等待渲染线程完成，确保 onDestroy 停止线程前进度一定写入。
             EmuRenderer.submitSaveLoad(autoStatePath(), true, 2000L);

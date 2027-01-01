@@ -375,11 +375,8 @@ public class EmuRenderer implements SurfaceHolder.Callback {
                                 int got = MgbaCore.nativeReadPreviewArgb(argb);
                                 if (got == pw * ph) {
                                     vw = pw; vh = ph;
-                                    // GBA/GB 直出：预览帧同样叠加清晰度增强与 CRT 扫描线，与投影端观感一致
-                                    if (sDirectGba) {
-                                        if (sharp > 0) applyEnhance(argb, vw, vh);
-                                        if (crt > 0) applyCrt(argb, vw, vh, crt);
-                                    }
+                                    // GBA/NDS 直出预览直接用原始帧：清晰度增强/CRT 已由投影端
+                                    // GLES 着色器完成，这里再跑一遍 Java 卷积会拖慢渲染线程（NDS 98k 像素）
                                     lastPreviewMs = pnow;
                                     publishFrame();
                                 }
