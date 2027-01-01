@@ -69,7 +69,8 @@ public class EmuRenderer implements SurfaceHolder.Callback {
     private static volatile boolean sDirectHw = false;
     public static void setDirectHw(boolean on) { sDirectHw = on; }
     public static boolean isDirectHw() { return sDirectHw; }
-    // 直出平台：true = GBA/GB（mGBA 纹理上传 + GLES 着色器上屏）；false = PSP/PS1/NDS（核心自行上屏）
+    // 直出平台：true = GBA/GB/NDS（CPU 帧缓冲在 nativePresent 上传纹理 + GLES 着色器上屏，预览取 CPU 帧）；
+    // false = PSP（核心在 runFrame 内自行渲染并上屏，预览从窗口后缓冲回读）
     private static volatile boolean sDirectGba = false;
     public static void setDirectGba(boolean on) { sDirectGba = on; }
 

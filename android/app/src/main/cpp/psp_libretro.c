@@ -22,6 +22,7 @@
 #include <ucontext.h>
 #include <unwind.h>
 #include "libretro.h"
+#include "gba_gles.h"
 
 #define LOG_TAG "libretro_bridge"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -83,6 +84,12 @@ static struct {
     uint32_t* video;      // XRGB8888 frame (0x00RRGGBB in memory: B,G,R,X)
     unsigned vw, vh;
     int pixelFormat;      // 0=unset, 1=XRGB8888, 2=RGB565 (melonDS only supports RGB565)
+    // NDS RGB565 直出：保留紧密排列的 565 帧供 gba_gles 纹理上传；P.video（XRGB8888）
+    // 只在软件回退 Canvas 或手机预览时按需转换（lazy），直出热路径不做整帧 CPU 转换。
+    uint16_t* frame565;
+    size_t frame565Cap;
+    unsigned f565W, f565H;
+    bool f565Fresh;
     unsigned long vrCalls; // diagnostic: number of video_refresh calls with data
     size_t lastPitch;      // diagnostic: pitch from last video_refresh
     uint32_t diagPixel;    // diagnostic: first pixel of last frame (post-conversion)
@@ -796,7 +803,7 @@ static const char* fix_retry_path(void) {
 // 之前执行，一旦该帧末尾没有活动的 GLRenderStep（flush/readback 后 curRenderStep_=nullptr），
 // CopyToOutput 首行 draw_->SetScissorRect(0,0,480,272) 必然空指针崩溃。
 // 修复：始终上报 disabled，让核心走标准有缓冲渲染（内部 FBO → BackBuffer 绑定后 CopyToOutput）。
-#define FIX_RETRY_VER "7.26"
+#define FIX_RETRY_VER "7.27"
 static bool fix_retry_used(void) {
     const char* p = fix_retry_path();
     if (!p) return false;
@@ -919,7 +926,7 @@ static void lr_video_refresh(const void* data, unsigned width, unsigned height, 
         P.vrCalls++;
         P.lastPitch = (unsigned) width * 4;
         snprintf(g_vdiag, sizeof(g_vdiag),
-                 "ver=7.26 direct=1 fbo=%dx%d win=%dx%d gles=%d hw=%d egl=%d cpu=%s fm=%s",
+                 "ver=7.27 direct=1 fbo=%dx%d win=%dx%d gles=%d hw=%d egl=%d cpu=%s fm=%s",
                  H.fboW, H.fboH, H.winW, H.winH, H.glesMajor,
                  H.hwActive ? 1 : 0, H.eglReady ? 1 : 0, PSP_CPU_CORE, PSP_FAST_MEMORY);
         // 稳定输出若干帧后确认硬件渲染可用，清除崩溃探针与崩溃现场
@@ -945,10 +952,32 @@ static void lr_video_refresh(const void* data, unsigned width, unsigned height, 
     else bpp = (P.pixelFormat == 2) ? 2 : 4;
 
     const uint8_t* src = (const uint8_t*) data;
+    if (!P.video) return;
     if (bpp == 2) {
-        // RGB565 -> XRGB8888 (melonDS emits RGB565).
-        // Memory in P.video is B,G,R,X per 32-bit word; psp_read_frame_argb
-        // later maps that to Android ARGB8888.
+        // melonDS RGB565：直接保留原始 565 帧（按行拷成紧密排列 vw*2 字节），
+        // 交给 gba_gles 用 GL_UNSIGNED_SHORT_5_6_5 纹理上传上屏（GPU 解包色彩）；
+        // XRGB8888(P.video) 仅在软件回退 / 手机预览时按需转换，直出热路径零转换。
+        if (P.frame565Cap < need) {
+            uint16_t* nb = (uint16_t*) realloc(P.frame565, need * sizeof(uint16_t));
+            if (nb) { P.frame565 = nb; P.frame565Cap = need; }
+        }
+        if (P.frame565 && P.frame565Cap >= need) {
+            for (unsigned y = 0; y < height; y++) {
+                memcpy(P.frame565 + (size_t) y * width, src + (size_t) y * pitch,
+                       (size_t) width * 2);
+            }
+            P.f565W = width;
+            P.f565H = height;
+            P.f565Fresh = true;
+            uint16_t px = P.frame565[0];
+            uint32_t r = (px >> 11) & 0x1Fu, g2 = (px >> 5) & 0x3Fu, b = px & 0x1Fu;
+            r = (r << 3) | (r >> 2);
+            g2 = (g2 << 2) | (g2 >> 4);
+            b = (b << 3) | (b >> 2);
+            P.diagPixel = (r << 16) | (g2 << 8) | b;
+            return;
+        }
+        // 兜底：565 缓冲分配失败时退回 CPU 转换
         for (unsigned y = 0; y < height; y++) {
             const uint16_t* row = (const uint16_t*)(src + (size_t) y * pitch);
             uint32_t* dst = P.video + (size_t) y * width;
@@ -957,8 +986,6 @@ static void lr_video_refresh(const void* data, unsigned width, unsigned height, 
                 uint32_t r = (px >> 11) & 0x1Fu;
                 uint32_t g = (px >> 5) & 0x3Fu;
                 uint32_t b = px & 0x1Fu;
-                // expand 5/6/5 to 8 bit; store as XRGB8888 (0x00RRGGBB),
-                // matching psp_read_frame_argb which reads B/G/R from bits 0/8/16.
                 r = (r << 3) | (r >> 2);
                 g = (g << 2) | (g >> 4);
                 b = (b << 3) | (b >> 2);
@@ -1207,6 +1234,9 @@ static void psp_teardown(void) {
     // 会无限循环。探针只在硬件稳定渲染 20 帧或用户主动重试时才清除。
     hw_egl_destroy();
     free(P.video);
+    P.video = NULL;
+    free(P.frame565);
+    P.frame565 = NULL;
     memset(&P, 0, sizeof(P));
 }
 
@@ -1349,7 +1379,7 @@ void psp_run_frame(void) {
     if (P.phoneKeys != 0 && (psp_now_ms() - P.phoneKeysAt) > 1200) P.phoneKeys = 0;
     STAGE("core:run");
     snprintf(g_vdiag, sizeof(g_vdiag),
-             "ver=7.26 direct=%d vr=%lu hw=%d egl=%d cpu=%s fm=%s gles=%d",
+             "ver=7.27 direct=%d vr=%lu hw=%d egl=%d cpu=%s fm=%s gles=%d",
              H.direct ? 1 : 0, P.vrCalls, H.hwActive ? 1 : 0, H.eglReady ? 1 : 0,
              PSP_CPU_CORE, PSP_FAST_MEMORY, H.glesMajor);
     C.run();
@@ -1365,8 +1395,40 @@ int psp_video_width(void) { return (int) P.vw; }
 int psp_video_height(void) { return (int) P.vh; }
 bool psp_has_video(void) { return P.video != NULL; }
 
+// NDS 直出热路径不转 XRGB8888；软件回退 / 手机预览需要 ARGB 时按需把最新
+// RGB565 帧转换成 P.video（B,G,R,X 内存序，后续由 psp_read_frame_argb 映射到 ARGB）。
+static bool ensure_565_argb(void) {
+    if (!P.frame565 || P.f565W == 0 || P.f565H == 0) return false;
+    size_t need = (size_t) P.f565W * P.f565H;
+    if (!P.video || P.vw != P.f565W || P.vh != P.f565H) {
+        uint32_t* nb = (uint32_t*) realloc(P.video, need * sizeof(uint32_t));
+        if (!nb) return false;
+        P.video = nb;
+        P.vw = P.f565W;
+        P.vh = P.f565H;
+    }
+    for (unsigned y = 0; y < P.f565H; y++) {
+        const uint16_t* row = P.frame565 + (size_t) y * P.f565W;
+        uint32_t* dst = P.video + (size_t) y * P.f565W;
+        for (unsigned x = 0; x < P.f565W; x++) {
+            uint16_t px = row[x];
+            uint32_t r = (px >> 11) & 0x1Fu;
+            uint32_t g = (px >> 5) & 0x3Fu;
+            uint32_t b = px & 0x1Fu;
+            r = (r << 3) | (r >> 2);
+            g = (g << 2) | (g >> 4);
+            b = (b << 3) | (b >> 2);
+            dst[x] = (r << 16) | (g << 8) | b;
+        }
+    }
+    P.diagPixel = P.video[0];
+    P.f565Fresh = false;
+    return true;
+}
+
 // Convert XRGB8888 (memory B,G,R,X per 32-bit word) -> Android ARGB8888 int[].
 int psp_read_frame_argb(jint* dst, jsize cap) {
+    if (P.platform == LR_NDS && P.f565Fresh) ensure_565_argb();
     if (!P.video) return 0;
     jsize n = (jsize) P.vw * (jsize) P.vh;
     if (n > cap) n = cap;
@@ -1527,19 +1589,41 @@ void psp_reset(void) {
     C.reset();
 }
 
+bool psp_is_nds(void) { return P.platform == LR_NDS; }
+
+// NDS GPU 直出：把 melonDS 最新 RGB565 帧（上下屏/左右屏合并后的整幅画面）以
+// GL_UNSIGNED_SHORT_5_6_5 纹理上传，着色器完成缩放/锐化/扫描线/旋转后 eglSwapBuffers。
+// 返回 false 表示 EGL 直出不可用，由 Java 回退 Canvas 软件绘制。
+bool psp_nds_present(int filter, int sharp, int crt, int rotation) {
+    if (P.platform != LR_NDS) return false;
+    if (!P.frame565 || P.f565W == 0 || P.f565H == 0) return false;
+    return gba_gles_present_fmt(P.frame565, (int) P.f565W, (int) P.f565H, 1,
+                                filter, sharp, crt, rotation);
+}
+
 // 最近一次加载失败原因（成功时为 ""）
 const char* psp_last_error(void) { return P.lastError; }
 
 // Diagnostic snapshot for /api/emulator/status (helps debug blank frames).
 const char* psp_diag(void) {
-    static char buf[512];
-    snprintf(buf, sizeof(buf),
-             "plat=%d inited=%d %ux%u pf=%d vr=%lu pitch=%u px=0x%08X hw=%d egl=%d direct=%d fbo=%dx%d win=%dx%d probe=%d wantHw=%d fixTried=%d gpu=[%s] stage=%s",
+    static char buf[640];
+    int n = snprintf(buf, sizeof(buf),
+             "plat=%d inited=%d %ux%u pf=%d vr=%lu pitch=%u px=0x%08X hw=%d egl=%d direct=%d fbo=%dx%d win=%dx%d probe=%d wantHw=%d fixTried=%d gpu=[%s]",
              (int) P.platform, P.inited ? 1 : 0, P.vw, P.vh, P.pixelFormat,
              P.vrCalls, (unsigned) P.lastPitch, (unsigned) P.diagPixel,
              H.hwActive ? 1 : 0, H.eglReady ? 1 : 0,
              H.direct ? 1 : 0, H.fboW, H.fboH, H.winW, H.winH,
              hw_probe_read(P.systemDir), sWantHw, fix_retry_used() ? 1 : 0,
-             H.renderer, g_stage);
+             H.renderer);
+    if (n > 0 && n < (int) sizeof(buf)) {
+        if (P.platform == LR_NDS) {
+            // NDS：追加 RGB565 帧尺寸与 GPU 直出状态（gba_gles 纹理上传 + 着色器上屏）
+            snprintf(buf + n, sizeof(buf) - (size_t) n,
+                     " nds565=%ux%u gpu=[%s] stage=%s",
+                     P.f565W, P.f565H, gba_gles_info(), g_stage);
+        } else {
+            snprintf(buf + n, sizeof(buf) - (size_t) n, " stage=%s", g_stage);
+        }
+    }
     return buf;
 }

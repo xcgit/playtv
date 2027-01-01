@@ -1,8 +1,11 @@
-// GBA / GB GPU 直出渲染（GLES2 + EGL 窗口 surface）。
+// GBA / GB / NDS GPU 直出渲染（GLES2 + EGL 窗口 surface）。
 //
 // 说明：GBA 没有 3D GPU，mGBA 核心的 2D PPU/合成仍在 CPU 上以软件方式渲染到
-// 240x160（GB 为 160x144）帧缓冲；但“出帧之后”的所有事情都可以交给 GPU：
-//   1) 帧缓冲直接作为 RGBA 纹理上传（零格式转换，避免每帧 int[] 拷贝与 setPixels）；
+// 240x160（GB 为 160x144）帧缓冲；NDS 的 melonDS 0.9.3 核心同样只有软件渲染器，
+// CPU 光栅出 RGB565 帧（256x384 上下屏 / 其他布局按核心输出尺寸）。
+// 但“出帧之后”的所有事情都可以交给 GPU：
+//   1) 帧缓冲直接作为纹理上传（GBA: RGBA8888 零转换；NDS: GL_UNSIGNED_SHORT_5_6_5
+//      直接吃 RGB565，免掉逐像素转 XRGB8888 与 int[] 拷贝）；
 //   2) 顶点/片元着色器完成整数倍像素完美缩放、双线性铺满、锐化+对比度+饱和度、
 //      CRT 扫描线、90/180/270 旋转；
 //   3) EGL 窗口 surface 直接 eglSwapBuffers 上屏，取代 lockCanvas + CPU drawBitmap。
@@ -34,6 +37,7 @@ typedef struct {
     GLint aPos, aTex;
     GLint uTex, uTexel, uSize, uSharp, uCon, uSat, uCrt;
     int texW, texH;
+    int texFmt; // -1=未上传 0=RGBA8888 1=RGB565
     int frames;
     char renderer[64];
 } GbaGl;
@@ -118,6 +122,7 @@ static void destroy_egl(void) {
     G.prog = 0;
     G.tex = 0;
     G.texW = G.texH = 0;
+    G.texFmt = -1;
     G.eglReady = false;
 }
 
@@ -201,6 +206,7 @@ static bool init_egl(void) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         G.texW = G.texH = 0;
+        G.texFmt = -1;
     }
 
     {
@@ -246,6 +252,11 @@ bool gba_gles_active(void) {
 
 bool gba_gles_present(const void* pixels, int vw, int vh,
                       int filter, int sharp, int crt, int rot) {
+    return gba_gles_present_fmt(pixels, vw, vh, 0, filter, sharp, crt, rot);
+}
+
+bool gba_gles_present_fmt(const void* pixels, int vw, int vh, int fmt,
+                          int filter, int sharp, int crt, int rot) {
     if (!G.win || !pixels || vw <= 0 || vh <= 0) return false;
     if (!G.eglReady && !init_egl()) return false;
 
@@ -273,14 +284,31 @@ bool gba_gles_present(const void* pixels, int vw, int vh,
     glUseProgram(G.prog);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, G.tex);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    // mGBA 的 color_t 为 32 位，内存字节序 R,G,B,A（低字节 R），与 GL_RGBA 直接对应
-    if (G.texW != vw || G.texH != vh) {
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, vw, vh, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-        G.texW = vw;
-        G.texH = vh;
+    if (fmt == 1) {
+        // melonDS RGB565：GLES2 原生支持 GL_UNSIGNED_SHORT_5_6_5，GPU 直接解包色彩，
+        // 无需 CPU 逐像素转 XRGB8888；紧密排列行宽 vw*2 字节，按 2 对齐即可。
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+        if (G.texW != vw || G.texH != vh || G.texFmt != 1) {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, vw, vh, 0,
+                         GL_RGB, GL_UNSIGNED_SHORT_5_6_5, pixels);
+            G.texW = vw;
+            G.texH = vh;
+            G.texFmt = 1;
+        } else {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, vw, vh,
+                            GL_RGB, GL_UNSIGNED_SHORT_5_6_5, pixels);
+        }
     } else {
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, vw, vh, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        // mGBA 的 color_t 为 32 位，内存字节序 R,G,B,A（低字节 R），与 GL_RGBA 直接对应
+        if (G.texW != vw || G.texH != vh || G.texFmt != 0) {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, vw, vh, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            G.texW = vw;
+            G.texH = vh;
+            G.texFmt = 0;
+        } else {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, vw, vh, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        }
     }
     // 清晰像素 = 最近邻；怀旧/平滑 = 线性插值（NPOT 纹理在 ES2 下仅允许 CLAMP_TO_EDGE + 非 mip 过滤）
     GLint tf = (filter == 0) ? GL_NEAREST : GL_LINEAR;

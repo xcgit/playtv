@@ -21,6 +21,10 @@ void gba_gles_detach(void);
 bool gba_gles_present(const void* pixels, int vw, int vh,
                       int filter, int sharp, int crt, int rot);
 
+// 通用版本：fmt 0=RGBA8888（mGBA 帧缓冲），1=RGB565（melonDS NDS 帧缓冲，紧密排列）。
+bool gba_gles_present_fmt(const void* pixels, int vw, int vh, int fmt,
+                          int filter, int sharp, int crt, int rot);
+
 // GPU 直出是否已建立（EGL 上下文 + 首帧渲染均成功）。
 bool gba_gles_active(void);
 

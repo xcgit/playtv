@@ -59,7 +59,10 @@ extern void psp_clear_audio(void);
 extern bool psp_save_state(const char* path);
 extern bool psp_load_state(const char* path);
 extern void psp_reset(void);
+extern bool psp_is_nds(void);
+extern bool psp_nds_present(int filter, int sharp, int crt, int rotation);
 static bool sIsPsp = false;
+static bool sIsNds = false;   // libretro 平台中的 NDS（melonDS）：走 gba_gles RGB565 纹理直出
 static bool sLastWasPsp = false;
 static char sSystemDir[512] = {0};
 static char sSaveDir[512] = {0};
@@ -114,6 +117,17 @@ static bool isPspRom(const char* path) {
         || !strcmp(ext, "ccd") || !strcmp(ext, "img") || !strcmp(ext, "toc")
         || !strcmp(ext, "m3u") || !strcmp(ext, "nds") || !strcmp(ext, "ds")
         || !strcmp(ext, "srl");
+}
+
+static bool isNdsRomExt(const char* path) {
+    if (!path) return false;
+    const char* dot = strrchr(path, '.');
+    if (!dot) return false;
+    char ext[8] = {0};
+    size_t i = 0;
+    const char* p = dot + 1;
+    while (*p && i < sizeof(ext) - 1) { ext[i++] = (*p >= 'A' && *p <= 'Z') ? (*p + 32) : *p; p++; }
+    return !strcmp(ext, "nds") || !strcmp(ext, "ds") || !strcmp(ext, "srl");
 }
 
 // Java calls this before nativeInit to hand over writable dirs for the PSP core.
@@ -201,12 +215,14 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeInit(JNIEnv* env, jobject thiz
         jstring jRomPath, jstring jSavePath) {
     teardown();
     sIsPsp = false;
+    sIsNds = false;
     sLastWasPsp = false;
 
     const char* romPathRaw = (*env)->GetStringUTFChars(env, jRomPath, NULL);
     bool psp = isPspRom(romPathRaw);
     if (psp) {
         sLastWasPsp = true;
+        sIsNds = isNdsRomExt(romPathRaw);
         // PPSSPP needs a writable system dir (assets copied there by Java) and a
         // save dir for memstick/savestate. savePath's parent is a good save dir.
         char saveDir[512] = {0};
@@ -303,7 +319,15 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeInit(JNIEnv* env, jobject thiz
 
 JNIEXPORT void JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeDeinit(JNIEnv* env, jobject thiz) {
-    if (sIsPsp) { psp_deinit(); sIsPsp = false; return; }
+    if (sIsPsp) {
+        // NDS 直出用的是 gba_gles 的 EGL surface：退出时先释放（幂等，surfaceDestroyed 再调也安全）
+        if (sIsNds) gba_gles_detach();
+        psp_deinit();
+        sIsPsp = false;
+        sIsNds = false;
+        return;
+    }
+    sIsNds = false;
     teardown();
 }
 
@@ -460,27 +484,34 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeHwRenderer(JNIEnv* env, jobjec
 JNIEXPORT void JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeAttachSurface(JNIEnv* env, jobject thiz, jobject surface) {
     if (!surface) {
-        if (sIsPsp) psp_detach_window(); else gba_gles_detach();
+        if (sIsPsp && !sIsNds) psp_detach_window(); else gba_gles_detach();
         return;
     }
     ANativeWindow* win = ANativeWindow_fromSurface(env, surface);
-    LOGI("nativeAttachSurface: win=%p psp=%d", (void*) win, sIsPsp ? 1 : 0);
-    if (sIsPsp) psp_attach_window((void*) win);
+    LOGI("nativeAttachSurface: win=%p psp=%d nds=%d", (void*) win, sIsPsp ? 1 : 0, sIsNds ? 1 : 0);
+    if (sIsPsp && !sIsNds) psp_attach_window((void*) win);
     else gba_gles_attach((void*) win);
 }
 
 JNIEXPORT void JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeDetachSurface(JNIEnv* env, jobject thiz) {
-    if (sIsPsp) psp_detach_window();
+    if (sIsPsp && !sIsNds) psp_detach_window();
     else gba_gles_detach();
 }
 
-// GBA/GB GPU 直出：上传当前帧纹理 + 着色器后处理后 eglSwapBuffers 上屏。
+// GBA/GB/NDS GPU 直出：上传当前帧纹理 + 着色器后处理后 eglSwapBuffers 上屏。
+//   GBA/GB：mGBA RGBA 帧缓冲；NDS：melonDS RGB565 帧缓冲（GL_UNSIGNED_SHORT_5_6_5）。
 // PSP 直出的上屏发生在核心 runFrame 内部（eglSwapBuffers），这里只报告是否直出可用。
 JNIEXPORT jboolean JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativePresent(JNIEnv* env, jobject thiz,
         jint filter, jint sharp, jint crt, jint rotation) {
-    if (sIsPsp) return psp_is_direct_active() ? JNI_TRUE : JNI_FALSE;
+    if (sIsPsp) {
+        if (sIsNds) {
+            return psp_nds_present((int) filter, (int) sharp, (int) crt, (int) rotation)
+                   ? JNI_TRUE : JNI_FALSE;
+        }
+        return psp_is_direct_active() ? JNI_TRUE : JNI_FALSE;
+    }
     if (!g.video) return JNI_FALSE;
     return gba_gles_present(g.video, (int) g.vw, (int) g.vh,
             (int) filter, (int) sharp, (int) crt, (int) rotation) ? JNI_TRUE : JNI_FALSE;
@@ -492,19 +523,23 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeReadPreviewArgb(JNIEnv* env, j
     jsize cap = (*env)->GetArrayLength(env, out);
     jint* dst = (*env)->GetIntArrayElements(env, out, NULL);
     if (!dst) return 0;
-    int n = psp_read_preview_argb(dst, cap);
+    // NDS 直出：预览帧直接取 CPU 帧缓冲（RGB565 按需转 ARGB），与 GBA 预览路径一致
+    int n = sIsNds ? psp_read_frame_argb(dst, cap) : psp_read_preview_argb(dst, cap);
     (*env)->ReleaseIntArrayElements(env, out, dst, 0);
     return n;
 }
 
 JNIEXPORT void JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeSetPreviewWant(JNIEnv* env, jobject thiz, jboolean on) {
-    if (sIsPsp) psp_set_preview_want(on ? 1 : 0);
+    if (sIsPsp && !sIsNds) psp_set_preview_want(on ? 1 : 0);
 }
 
 JNIEXPORT jboolean JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeIsDirectActive(JNIEnv* env, jobject thiz) {
-    if (sIsPsp) return psp_is_direct_active() ? JNI_TRUE : JNI_FALSE;
+    if (sIsPsp) {
+        if (sIsNds) return gba_gles_active() ? JNI_TRUE : JNI_FALSE;
+        return psp_is_direct_active() ? JNI_TRUE : JNI_FALSE;
+    }
     return gba_gles_active() ? JNI_TRUE : JNI_FALSE;
 }
 

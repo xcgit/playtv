@@ -40,7 +40,7 @@
 | GBA / GBC / GB | `.gba .gb .gbc .zip .7z` | mGBA（源码编译） | GPU 直出（GLES2 纹理 + 着色器缩放/后处理）、自动存档、多槽位存档/读档、回溯 |
 | PSP | `.iso .cso .zso .pbp .elf .prx` | PPSSPP（libretro 核心） | 预编译 so，无需 ZL/ZR |
 | PS1 | `.bin .cue .chd .ccd .img .toc .m3u` | PCSX ReARMed（libretro 核心） | 同上 |
-| NDS | `.nds .ds .srl` | melonDS（libretro 核心） | 点/划画面即触摸，自动显示 X/Y |
+| NDS | `.nds .ds .srl` | melonDS（libretro 核心） | GPU 直出（RGB565 纹理 + GLES2 着色器缩放/后处理/上屏）、点/划画面即触摸，自动显示 X/Y |
 
 - **游戏按平台自动分类**，浏览器端为卡带墙，投影仪本机为带焦点边框的列表（遥控器移动一目了然）
 - 虚拟按键**按平台自动适配**：GBA 只显示 A/B，NDS 显示 X/Y，PSP/PS1 显示 △/□
@@ -55,6 +55,7 @@
 - **手机当手柄**：画面 MJPEG 推流到手机，手机虚拟按键投射到投影仪；投影仪端自动隐藏虚拟键
 - **按需手机预览**：仅在浏览器打开手机手柄页观看时才回读画面推流，无人观看零回读/零编码开销，游戏保持 60fps
 - **GBA/GB GPU 直出渲染**：mGBA 出帧后帧缓冲直接上传 RGBA 纹理（零格式转换），GLES2 着色器完成整数倍/铺满缩放、锐化+对比度+饱和度、CRT 扫描线、旋转，并由 `eglSwapBuffers` 直接上屏，取代 `lockCanvas` + CPU `drawBitmap` 拉伸与逐像素 Java 后处理；EGL 不可用自动回退 Canvas，也可在设置里切「软件兼容」
+- **NDS GPU 直出渲染**：melonDS 0.9.3 核心只有软件渲染器，CPU 光栅出 RGB565 双屏帧；出帧后由 `gba_gles` 以 `GL_UNSIGNED_SHORT_5_6_5` 纹理直接上传（GPU 解包色彩，省掉逐像素转 XRGB8888 与 int[] 拷贝），同一套 GLES2 着色器缩放/锐化/CRT/旋转后 `eglSwapBuffers` 上屏；直出热路径不做整帧 CPU 转换，仅在软件回退/手机预览时按需转换；EGL 不可用自动回退 Canvas，设置里可切「NDS 渲染后端」软件兼容
 - **实体手柄映射反馈**：手机浏览器「🎯 映射」页实时显示实体手柄「实体键 → 模拟器键」并高亮对应键位，便于核对映射（仅打开该页时轮询）
 - **模拟器防息屏**（`FLAG_KEEP_SCREEN_ON`）
 - 遥控器支持：通过无障碍服务（`RemoteService`）实现按键映射
@@ -70,7 +71,7 @@
 ```
 .
 ├── projector_assistant.py          # Python 版服务（FastAPI，端口 8899）
-├── 投影仪助手.apk                   # 预编译安装包（v7.26 / versionCode 86）
+├── 投影仪助手.apk                   # 预编译安装包（v7.27 / versionCode 87）
 └── android/                        # Android 工程
     ├── app/
     │   ├── build.gradle            # 构建配置（SDK 34，arm64-v8a / armeabi-v7a）
@@ -185,12 +186,14 @@ python projector_assistant.py
 - **画面不清晰**：工具条切换「清晰像素」，或调高帧率、关闭 CRT/颗粒效果。
 - **PSP 启动后闪退（`sig=11 addr=0x8 stage=core:run`）**：v7.23 已修复（`ppsspp_skip_buffer_effects` 恒 disabled）。
 - **GBA 画面异常/黑屏**：设置里把「GBA 渲染后端」切到「软件兼容」（Canvas 软件绘制）；EGL 初始化失败时会自动回退，一般不会黑屏。
+- **NDS 画面异常/黑屏**：设置里把「NDS 渲染后端」切到「软件兼容」（Canvas 软件绘制）；EGL 初始化失败时会自动回退，一般不会黑屏。
 - **手机预览画面帧率偏低**：手机预览仅在看流时按需推流（JPEG），投影仪本机游戏仍保持 60fps；不观看时不会占用资源。
 
 ---
 
 ## 版本
 
+- **v7.27**（versionCode 87）：NDS 新增 GPU 直出渲染。melonDS 核心出 RGB565 双屏帧后不再走 `P.video` 整帧 CPU 转换 + `lockCanvas`/`setPixels`/`drawBitmap`，而是由 `gba_gles` 以 `GL_UNSIGNED_SHORT_5_6_5` 纹理直接上传，复用 GLES2 着色器缩放/锐化/CRT/旋转 + EGL 窗口 `eglSwapBuffers` 上屏；XRGB8888 仅在软件回退/手机预览时按需转换；EGL 失败自动回退 Canvas；设置新增「NDS 渲染后端」（GPU 直出 / 软件兼容）；`/api/emulator/status` 的 `diag` 追加 `nds565=宽x高 gpu=[...]`。
 - **v7.26**（versionCode 86）：GBA/GB 新增 GPU 直出渲染（`gba_gles.c`：纹理上传 + GLES2 着色器缩放/锐化/CRT/旋转 + EGL 窗口 `eglSwapBuffers` 上屏，直出模式手机预览按需回读）；EGL 失败自动回退 Canvas；设置新增「GBA 渲染后端」（GPU 直出 / 软件兼容）。mGBA 核心本身仍为 CPU 软件渲染（GBA 无 3D GPU）。
 - **v7.24**（versionCode 85）：修正实体手柄右四键在 PSP/PS1/NDS 下的映射（X→X/□、Y→Y/△，旧版 X/Y 被固定映射成 A/B 导致 △/□ 无反应），`/api/emulator/status` 新增 `hwraw` / `gameOn`，映射页按平台显示 ○×△□。
 - **v7.23**（versionCode 84）：修复 PSP 直出模式 `sig=11 addr=0x8` 崩溃；直出模式按需手机预览（native 回读 + JPEG 推流，无观看零开销）；模拟器防息屏；3D 质感手机手柄按键、竖屏 L/R 与十字键/右侧四键对齐；新增独立「实体手柄映射反馈」页（`/api/emulator/status` 新增 `hwkeys` / `hwlast` / `hwlastBit`）；补充 `armeabi-v7a` 预编译核心。

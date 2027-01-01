@@ -214,8 +214,17 @@ public class EmulatorActivity extends Activity {
                 EmuRenderer.setDirectHw(hwOn);
                 EmuRenderer.setDirectGba(false);
                 if (hwOn) FrameCache.setTargetFps(6); // 直出模式：仅手机手柄页打开时按 ~8fps 推预览
+            } else if ("nds".equals(platformOf(romPath))) {
+                // NDS：melonDS 核心在 CPU 上软件光栅出 RGB565 帧（双屏合并），出帧后与 GBA
+                // 同思路走 GPU 直出：RGB565 纹理上传 + GLES 着色器缩放/锐化/扫描线/旋转 +
+                // EGL 窗口上屏，免掉逐像素转 ARGB、int[] 拷贝、Bitmap.setPixels 与 Canvas 拉伸；
+                // EGL 不可用时 nativePresent 返回 false，自动回退 Canvas 软件绘制。
+                boolean ndsHw = prefs.getBoolean("ndsHw", true);
+                EmuRenderer.setDirectHw(ndsHw);
+                EmuRenderer.setDirectGba(ndsHw);
+                if (ndsHw) FrameCache.setTargetFps(6); // 直出模式：仅手机手柄页打开时按 ~6fps 推预览
             } else {
-                // PS1/NDS：同样走 libretro 软件渲染 + Canvas
+                // PS1：libretro 软件渲染 + Canvas
                 EmuRenderer.setDirectHw(false);
                 EmuRenderer.setDirectGba(false);
             }
@@ -1458,6 +1467,18 @@ public class EmulatorActivity extends Activity {
                         }
                         Toast.makeText(this, v == 0 ? "硬件 GLES：重置并重试 GPU 渲染（下次进入游戏生效）"
                                 : "软件兼容：CPU 软件渲染（下次进入游戏生效）",
+                                Toast.LENGTH_SHORT).show();
+                        refreshPanel();
+                    });
+        }
+
+        // NDS 渲染后端：RGB565 纹理 GPU 直出优先，花屏/黑屏可切「软件兼容」
+        if ("nds".equals(curPlatform)) {
+            addChipRow(body, "NDS 渲染后端", new String[]{"GPU 直出", "软件兼容"},
+                    prefs.getBoolean("ndsHw", true) ? 0 : 1, v -> {
+                        prefs.edit().putBoolean("ndsHw", v == 0).apply();
+                        Toast.makeText(this, v == 0 ? "GPU 直出：RGB565 纹理上传 + GLES 着色器上屏（下次进入游戏生效）"
+                                : "软件兼容：Canvas 软件绘制（下次进入游戏生效）",
                                 Toast.LENGTH_SHORT).show();
                         refreshPanel();
                     });
