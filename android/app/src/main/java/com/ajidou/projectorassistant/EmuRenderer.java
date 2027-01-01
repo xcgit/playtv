@@ -73,6 +73,8 @@ public class EmuRenderer implements SurfaceHolder.Callback {
     // false = PSP（核心在 runFrame 内自行渲染并上屏，预览从窗口后缓冲回读）
     private static volatile boolean sDirectGba = false;
     public static void setDirectGba(boolean on) { sDirectGba = on; }
+    // 直出是否已建立（EGL 成功）。GBA/NDS 只在核心产出新帧时上传+swap，避免重复上屏吃 vsync
+    private boolean directReady = false;
 
     // 手机端画面推流节流：PSP 软件渲染时放宽到 50ms，把 CPU 让给 PPSSPP 软光栅
     private static volatile long sPublishIntervalMs = 16;
@@ -288,6 +290,7 @@ public class EmuRenderer implements SurfaceHolder.Callback {
             catch (InterruptedException e) { /* retry */ }
         }
         thread = null;
+        directReady = false;
         if (sDirectHw) {
             try { MgbaCore.nativeDetachSurface(); }
             catch (Throwable e) { Log.e(TAG, "detach surface failed", e); }
@@ -298,6 +301,14 @@ public class EmuRenderer implements SurfaceHolder.Callback {
     private final Runnable renderLoop = new Runnable() {
         @Override
         public void run() {
+            // 渲染线程提高调度优先级，尽量留在 A73 大核上，减少低速核心/后台线程抢占造成的抖动
+            try {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
+            } catch (Throwable t) {
+                try {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_MORE_FAVORABLE);
+                } catch (Throwable ignore) { /* keep default priority */ }
+            }
             nextFrameNs = System.nanoTime();
             while (running) {
                 Canvas c = null;
@@ -327,6 +338,7 @@ public class EmuRenderer implements SurfaceHolder.Callback {
                         } catch (Throwable e) { Log.e(TAG, "auto load error", e); }
                         nextFrameNs = System.nanoTime();
                     }
+                    boolean didFrame = false;
                     if (paused) {
                         nextFrameNs = now; // don't accumulate a backlog while paused
                     } else {
@@ -344,6 +356,7 @@ public class EmuRenderer implements SurfaceHolder.Callback {
                             nextFrameNs += FRAME_NS;
                             steps++;
                         }
+                        didFrame = steps > 0;
                         // 重平台不追帧时，让时钟紧贴真实时间，避免积压出「慢动作」
                         if (sMaxCatchUp == 1 && now > nextFrameNs) nextFrameNs = now;
                         if (now - nextFrameNs > FRAME_NS * 10) nextFrameNs = now; // resync after long stall
@@ -353,7 +366,20 @@ public class EmuRenderer implements SurfaceHolder.Callback {
                     // 上传纹理 + 着色器缩放/锐化/扫描线/旋转 + eglSwapBuffers），
                     // 这里绝不能 lockCanvas（会与 EGL 争抢窗口），只推进帧与音频。
                     // 若 native 直出未建立（EGL 失败降级软件），nativePresent 返回 false，回退 Canvas 绘制避免黑屏。
-                    if (sDirectHw && MgbaCore.nativePresent(filter, sharp, crt, rotation)) {
+                    if (sDirectHw) {
+                        boolean ok;
+                        if (!sDirectGba) {
+                            // PSP：核心在 runFrame 内自行渲染并 swap，这里只查询直出是否可用
+                            ok = MgbaCore.nativePresent(filter, sharp, crt, rotation);
+                        } else if (didFrame || !directReady) {
+                            // GBA/NDS：CPU 帧缓冲由 native 上传纹理并 swap；仅在核心产出新帧时做，
+                            // 暂停/未到帧时间时绝不重复上传同一帧（重复 swap 会白等一个 vsync）
+                            ok = MgbaCore.nativePresent(filter, sharp, crt, rotation);
+                        } else {
+                            ok = directReady;
+                        }
+                        directReady = ok;
+                        if (ok) {
                         // 直出模式手机预览：仅浏览器打开“手机手柄”页拉流时才回读，
                         // 约 6fps 回读 + JPEG（不观看零开销）。
                         long pnow = System.currentTimeMillis();
@@ -382,8 +408,9 @@ public class EmuRenderer implements SurfaceHolder.Callback {
                                 }
                             }
                         }
-                        sleep(2);
+                        pacingSleep();
                         continue;
+                        }
                     }
 
                     c = holder.lockCanvas();
@@ -410,11 +437,26 @@ public class EmuRenderer implements SurfaceHolder.Callback {
                         catch (Exception ignore) { /* surface gone */ }
                     }
                 }
-                // Yield briefly to avoid spinning when surface is fast / frames not due.
-                sleep(2);
+                pacingSleep();
             }
         }
     };
+
+    /**
+     * 帧节奏休眠：核心跑满（落后于 60fps 时钟）时不再无条件 sleep(2)，立刻开始下一帧，
+     * 把 CPU 全部留给模拟；只有确实提前完成时才按剩余时间休眠（最多 4ms，保证能及时响应暂停/退出）。
+     */
+    private void pacingSleep() {
+        if (paused) { sleep(8); return; }
+        long waitNs = nextFrameNs - System.nanoTime();
+        if (waitNs > 1_500_000L) {
+            long ms = waitNs / 1_000_000L;
+            if (ms > 4) ms = 4;
+            sleep(ms);
+        } else if (waitNs > 0) {
+            Thread.yield();
+        }
+    }
 
     /** Hand the current ARGB frame to FrameCache. Only a cheap int[] copy happens
      *  on this (render) thread; PNG encoding is done asynchronously so emulation

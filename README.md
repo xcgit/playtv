@@ -12,7 +12,7 @@
 
 | 投影仪 | CPU（SoC） | GPU | 系统 / 架构 | 实测结果 |
 |--------|------------|-----|-------------|----------|
-| 极米 NEW Z6X（GMUI） | MStar 6A848：4 核 64 位，2×Cortex-A73 1.5GHz + 2×Cortex-A53 1.45GHz | Arm Mali-G51 | Android 8.0（API 26），armeabi-v7a 32 位用户态，2GB RAM + 16GB ROM | GBA / PSP / PS1 / NDS 均正常；PSP 使用 GLES3 硬件直出约 60fps |
+| 极米 NEW Z6X（GMUI） | MStar 6A848：4 核 64 位，2×Cortex-A73 1.5GHz + 2×Cortex-A53 1.45GHz | Arm Mali-G51 | Android 8.0（API 26），armeabi-v7a 32 位用户态，2GB RAM + 16GB ROM | GBA / PSP / PS1 / NDS 均正常；PSP 使用 GLES3 硬件直出约 60fps；NDS 的 32 位核心无 JIT，只能解释器 + 软件光栅（2D 较流畅，重 3D 偏慢，已默认开多线程渲染） |
 
 > 该机 SoC 为 64 位，但 GMUI 系统运行 32 位用户态，因此实际加载的是 `armeabi-v7a` 核心（PSP 核心在 32 位下自动改用 IR JIT 并关闭 FastMemory）。
 
@@ -40,7 +40,7 @@
 | GBA / GBC / GB | `.gba .gb .gbc .zip .7z` | mGBA（源码编译） | GPU 直出（GLES2 纹理 + 着色器缩放/后处理）、自动存档、多槽位存档/读档、回溯 |
 | PSP | `.iso .cso .zso .pbp .elf .prx` | PPSSPP（libretro 核心） | 预编译 so，无需 ZL/ZR |
 | PS1 | `.bin .cue .chd .ccd .img .toc .m3u` | PCSX ReARMed（libretro 核心） | 同上 |
-| NDS | `.nds .ds .srl` | melonDS（libretro 核心） | GPU 直出（RGB565 纹理 + GLES2 着色器缩放/后处理/上屏）、点/划画面即触摸，自动显示 X/Y |
+| NDS | `.nds .ds .srl` | melonDS（libretro 核心） | GPU 直出（RGB565 纹理 + GLES2 着色器缩放/后处理/上屏）、多线程软件渲染、点/划画面即触摸，自动显示 X/Y |
 
 - **游戏按平台自动分类**，浏览器端为卡带墙，投影仪本机为带焦点边框的列表（遥控器移动一目了然）
 - 虚拟按键**按平台自动适配**：GBA 只显示 A/B，NDS 显示 X/Y，PSP/PS1 显示 △/□
@@ -71,7 +71,7 @@
 ```
 .
 ├── projector_assistant.py          # Python 版服务（FastAPI，端口 8899）
-├── 投影仪助手.apk                   # 预编译安装包（v7.29 / versionCode 89）
+├── 投影仪助手.apk                   # 预编译安装包（v7.30 / versionCode 90）
 └── android/                        # Android 工程
     ├── app/
     │   ├── build.gradle            # 构建配置（SDK 34，arm64-v8a / armeabi-v7a）
@@ -187,7 +187,8 @@ python projector_assistant.py
 - **PSP 启动后闪退（`sig=11 addr=0x8 stage=core:run`）**：v7.23 已修复（`ppsspp_skip_buffer_effects` 恒 disabled）。
 - **GBA 画面异常/黑屏**：设置里把「GBA 渲染后端」切到「软件兼容」（Canvas 软件绘制）；EGL 初始化失败时会自动回退，一般不会黑屏。
 - **NDS 画面异常/黑屏**：设置里把「NDS 渲染后端」切到「软件兼容」（Canvas 软件绘制）；EGL 初始化失败时会自动回退，一般不会黑屏。
-- **NDS 卡顿 / 卡在存档或黑屏**：v7.29 已关闭 NDS 定时自动即时存档（此前每 30 秒把数 MB 状态序列化会冻结数秒），并新增「NDS CPU 模式」默认 JIT 加速；若切换后出现白屏/花屏，在设置里切回「兼容解释器」即可。
+- **NDS 卡顿 / 卡在存档或黑屏**：v7.29 已关闭 NDS 定时自动即时存档（此前每 30 秒把数 MB 状态序列化会冻结数秒）；v7.30 默认开启「NDS 多线程渲染」并把渲染线程提到显示优先级、去掉落后时的固定 2ms 等待，尽量榨干 CPU。
+- **NDS 为什么没有 PSP 流畅**：内置 NDS 核心是 32 位 melonDS 0.9.3，**没有 JIT 编译器**（只有解释器，检查 `armeabi-v7a/libndscore.so` 无任何 JIT 选项/字符串），且 melonDS 只有 CPU 软件光栅、没有 GPU 渲染后端；而 PSP 用的 PPSSPP 有 IR JIT + GLES 硬件渲染。投影仪系统是 32 位用户态（armeabi-v7a），装不了 64 位 JIT 核心，这是核心/系统层面的硬限制；2D 或轻量 NDS 游戏会明显好于重 3D 游戏。
 - **存档/读取点了没反应**：v7.28 已修复手机端提示被全屏手柄层遮挡、以及 GPU 直出下误判游戏未运行的问题；PSP 没有即时存档（硬件直出下会崩溃），请用游戏内「记忆棒存档」。
 - **手机预览画面帧率偏低**：手机预览仅在看流时按需推流（JPEG），投影仪本机游戏仍保持 60fps；不观看时不会占用资源。
 
@@ -195,7 +196,8 @@ python projector_assistant.py
 
 ## 版本
 
-- **v7.29**（versionCode 89）：NDS 流畅度与卡顿修复：关闭 NDS 定时自动即时存档（整机状态数 MB，每 30 秒序列化会让游戏卡住数秒，手动槽位与游戏内存档不受影响）；新增「NDS CPU 模式」设置（默认 JIT 加速，自动禁用 FastMemory 与 literal 优化以规避 32 位地址空间/旧 ARM JIT 白屏问题，可切回兼容解释器）；GBA/NDS 手机预览不再在渲染线程重复跑 Java 清晰度增强/CRT 后处理（投影端 GPU 着色器已处理）。
+- **v7.30**（versionCode 90）：NDS 性能修正：确认 32 位 armeabi-v7a 的 melonDS 核心没有 JIT（v7.29 的「NDS CPU 模式」在 32 位机上不起作用），改为默认开启核心真实存在的 `melonds_threaded_renderer`（把 3D 软光栅放到第二个 CPU 核心并行，设置里新增「NDS 多线程渲染」开关，可在卡顿/异常时关掉），32 位环境下不再显示无效的 CPU 模式开关并给出说明；渲染线程提升到显示优先级；GBA/NDS 只在核心产出新帧时上传纹理并上屏（不再重复 swap 同一帧白等 vsync）；落后 60fps 时去掉每帧固定 sleep(2)，把 CPU 全部让给模拟；`/api/emulator/status` 的 `diag` 追加 `thr=0/1`。
+- **v7.29**（versionCode 89）：NDS 流畅度与卡顿修复：关闭 NDS 定时自动即时存档（整机状态数 MB，每 30 秒序列化会让游戏卡住数秒，手动槽位与游戏内存档不受影响）；新增「NDS CPU 模式」设置（默认 JIT 加速，自动禁用 FastMemory 与 literal 优化以规避 32 位地址空间/旧 ARM JIT 白屏问题，可切回兼容解释器；注：32 位 armeabi-v7a 核心未编译 JIT，该开关仅在 64 位环境有效，v7.30 已改用多线程渲染开关）；GBA/NDS 手机预览不再在渲染线程重复跑 Java 清晰度增强/CRT 后处理（投影端 GPU 着色器已处理）。
 - **v7.28**（versionCode 88）：修复存档/读档“点了没反应”：手机手柄页 `#toast` 层级低于全屏手柄层导致提示完全不可见（已提到最上层）；存档/读档改由后台线程执行并放宽超时到 8 秒，避免 NDS 等大状态序列化阻塞 UI；手机端存档的运行判断从 `FrameCache.isRunning()` 改为 `EmuRenderer.isActive()`，修复 GPU 直出下不看画面时误报「游戏未在运行」；PSP 禁用即时存档时明确提示改用游戏内记忆棒存档，投影仪端 PSP 说明文字改为深色可读。
 - **v7.27**（versionCode 87）：NDS 新增 GPU 直出渲染。melonDS 核心出 RGB565 双屏帧后不再走 `P.video` 整帧 CPU 转换 + `lockCanvas`/`setPixels`/`drawBitmap`，而是由 `gba_gles` 以 `GL_UNSIGNED_SHORT_5_6_5` 纹理直接上传，复用 GLES2 着色器缩放/锐化/CRT/旋转 + EGL 窗口 `eglSwapBuffers` 上屏；XRGB8888 仅在软件回退/手机预览时按需转换；EGL 失败自动回退 Canvas；设置新增「NDS 渲染后端」（GPU 直出 / 软件兼容）；`/api/emulator/status` 的 `diag` 追加 `nds565=宽x高 gpu=[...]`。
 - **v7.26**（versionCode 86）：GBA/GB 新增 GPU 直出渲染（`gba_gles.c`：纹理上传 + GLES2 着色器缩放/锐化/CRT/旋转 + EGL 窗口 `eglSwapBuffers` 上屏，直出模式手机预览按需回读）；EGL 失败自动回退 Canvas；设置新增「GBA 渲染后端」（GPU 直出 / 软件兼容）。mGBA 核心本身仍为 CPU 软件渲染（GBA 无 3D GPU）。

@@ -49,6 +49,8 @@ public final class MgbaCore {
     public static native void nativeSetHwRender(int on);
     /** NDS melonDS CPU 模式：true=JIT 加速 / false=兼容解释器，须在 nativeInit 之前调用 */
     public static native void nativeSetNdsJit(boolean on);
+    /** NDS melonDS 多线程软件渲染（3D 光栅线程）：须在 nativeInit 之前调用 */
+    public static native void nativeSetNdsThreaded(boolean on);
     public static native int nativeGetHwRender();
     public static native String nativeHwRenderer();
     /** GBA/GB GPU 直出：上传当前帧纹理、着色器后处理后直接上屏；返回 false 需回退 Canvas。

@@ -117,6 +117,7 @@ static struct {
 
 static int sPerfMode = 0;
 static bool sNdsJit = true;   // NDS melonDS CPU：true=JIT 加速，false=兼容解释器
+static bool sNdsThreaded = true; // NDS melonDS 多线程软件渲染（3D 光栅线程）
 
 void psp_set_perf_mode(int mode) {
     if (mode < 0) mode = 0;
@@ -132,6 +133,7 @@ int psp_get_perf_mode(void) { return sPerfMode; }
 static int sWantHw = 1; // 默认尝试硬件渲染；可通过设置/API 关闭以回退软件兼容模式
 void psp_reset_hw_probe(void); // 前置声明：on==2 时重置崩溃探针并重试硬件
 void psp_set_nds_jit(int on) { sNdsJit = on != 0; }
+void psp_set_nds_threaded(int on) { sNdsThreaded = on != 0; }
 
 void psp_set_hw_render(int on) {
     if (on == 2) { psp_reset_hw_probe(); return; } // 用户主动重试硬件渲染
@@ -807,7 +809,7 @@ static const char* fix_retry_path(void) {
 // 之前执行，一旦该帧末尾没有活动的 GLRenderStep（flush/readback 后 curRenderStep_=nullptr），
 // CopyToOutput 首行 draw_->SetScissorRect(0,0,480,272) 必然空指针崩溃。
 // 修复：始终上报 disabled，让核心走标准有缓冲渲染（内部 FBO → BackBuffer 绑定后 CopyToOutput）。
-#define FIX_RETRY_VER "7.29"
+#define FIX_RETRY_VER "7.30"
 static bool fix_retry_used(void) {
     const char* p = fix_retry_path();
     if (!p) return false;
@@ -930,7 +932,7 @@ static void lr_video_refresh(const void* data, unsigned width, unsigned height, 
         P.vrCalls++;
         P.lastPitch = (unsigned) width * 4;
         snprintf(g_vdiag, sizeof(g_vdiag),
-                 "ver=7.29 direct=1 fbo=%dx%d win=%dx%d gles=%d hw=%d egl=%d cpu=%s fm=%s",
+                 "ver=7.30 direct=1 fbo=%dx%d win=%dx%d gles=%d hw=%d egl=%d cpu=%s fm=%s",
                  H.fboW, H.fboH, H.winW, H.winH, H.glesMajor,
                  H.hwActive ? 1 : 0, H.eglReady ? 1 : 0, PSP_CPU_CORE, PSP_FAST_MEMORY);
         // 稳定输出若干帧后确认硬件渲染可用，清除崩溃探针与崩溃现场
@@ -1158,7 +1160,10 @@ static bool lr_environment(unsigned cmd, void* data) {
                 else if (!strcmp(key, "ppsspp_cheats"))              v->value = "disabled";
             } else if (P.platform == LR_NDS) {
                 // melonDS on TV-box ARM SoCs: its JIT frequently produces an
-                // all-white / blank frame, so force the interpreter.
+                // all-white / blank frame, so keep it optional.
+                // 注意：armeabi-v7a 的 libndscore.so（melonDS 0.9.3）根本没有编译 JIT
+                // （二进制里没有 melonds_jit_* 选项也没有 JIT 字符串，仅有解释器），
+                // 所以 32 位机器上 melonds_jit_* 选项不会被核心查询，CPU 模式开关无效。
                 // Boot straight into the game (no real firmware is shipped in
                 // the APK, so the firmware menu would stall/white-screen).
                 if (!strcmp(key, "melonds_touch_mode"))         v->value = "Touch";
@@ -1167,6 +1172,9 @@ static bool lr_environment(unsigned cmd, void* data) {
                 // 关闭 literal 优化（旧版 ARM JIT 有兼容性问题）；其余保持默认。
                 else if (!strcmp(key, "melonds_jit_fast_memory")) v->value = "disabled";
                 else if (!strcmp(key, "melonds_jit_literal_optimisations")) v->value = "disabled";
+                // 32 位环境唯一能实际提速的核心选项：把 3D 软光栅放到第二个 CPU 核心，
+                // 与主解释器线程并行（MStar 6A848 有 2×A73 + 2×A53）。
+                else if (!strcmp(key, "melonds_threaded_renderer")) v->value = sNdsThreaded ? "enabled" : "disabled";
                 else if (!strcmp(key, "melonds_boot_directly")) v->value = "enabled";
                 else if (!strcmp(key, "melonds_console_mode"))  v->value = "nds";
             }
@@ -1387,7 +1395,7 @@ void psp_run_frame(void) {
     if (P.phoneKeys != 0 && (psp_now_ms() - P.phoneKeysAt) > 1200) P.phoneKeys = 0;
     STAGE("core:run");
     snprintf(g_vdiag, sizeof(g_vdiag),
-             "ver=7.29 direct=%d vr=%lu hw=%d egl=%d cpu=%s fm=%s gles=%d",
+             "ver=7.30 direct=%d vr=%lu hw=%d egl=%d cpu=%s fm=%s gles=%d",
              H.direct ? 1 : 0, P.vrCalls, H.hwActive ? 1 : 0, H.eglReady ? 1 : 0,
              PSP_CPU_CORE, PSP_FAST_MEMORY, H.glesMajor);
     C.run();
@@ -1625,10 +1633,10 @@ const char* psp_diag(void) {
              H.renderer);
     if (n > 0 && n < (int) sizeof(buf)) {
         if (P.platform == LR_NDS) {
-            // NDS：追加 RGB565 帧尺寸与 GPU 直出状态（gba_gles 纹理上传 + 着色器上屏）
+            // NDS：追加 RGB565 帧尺寸、多线程渲染开关与 GPU 直出状态
             snprintf(buf + n, sizeof(buf) - (size_t) n,
-                     " nds565=%ux%u gpu=[%s] stage=%s",
-                     P.f565W, P.f565H, gba_gles_info(), g_stage);
+                     " nds565=%ux%u thr=%d gpu=[%s] stage=%s",
+                     P.f565W, P.f565H, sNdsThreaded ? 1 : 0, gba_gles_info(), g_stage);
         } else {
             snprintf(buf + n, sizeof(buf) - (size_t) n, " stage=%s", g_stage);
         }

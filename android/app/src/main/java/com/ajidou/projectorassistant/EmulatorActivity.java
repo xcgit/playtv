@@ -221,6 +221,7 @@ public class EmulatorActivity extends Activity {
                 // EGL 不可用时 nativePresent 返回 false，自动回退 Canvas 软件绘制。
                 boolean ndsHw = prefs.getBoolean("ndsHw", true);
                 MgbaCore.nativeSetNdsJit(prefs.getBoolean("ndsJit", true));
+                MgbaCore.nativeSetNdsThreaded(prefs.getBoolean("ndsThreaded", true));
                 EmuRenderer.setDirectHw(ndsHw);
                 EmuRenderer.setDirectGba(ndsHw);
                 if (ndsHw) FrameCache.setTargetFps(6); // 直出模式：仅手机手柄页打开时按 ~6fps 推预览
@@ -1499,14 +1500,37 @@ public class EmulatorActivity extends Activity {
                     });
         }
         if ("nds".equals(curPlatform)) {
-            addChipRow(body, "NDS CPU 模式", new String[]{"JIT 加速", "兼容解释器"},
-                    prefs.getBoolean("ndsJit", true) ? 0 : 1, v -> {
-                        prefs.edit().putBoolean("ndsJit", v == 0).apply();
-                        Toast.makeText(this, v == 0 ? "JIT 加速：流畅度大幅提升（如白屏/花屏请切回兼容解释器，下次进入游戏生效）"
-                                : "兼容解释器：速度较慢但最稳定（下次进入游戏生效）",
+            // armeabi-v7a 的 melonDS 0.9.3 核心未编译 JIT（只有解释器），
+            // 真正能提速的是把 3D 软光栅放到第二个核心线程的「多线程渲染」。
+            addChipRow(body, "NDS 多线程渲染", new String[]{"开启", "关闭"},
+                    prefs.getBoolean("ndsThreaded", true) ? 0 : 1, v -> {
+                        prefs.edit().putBoolean("ndsThreaded", v == 0).apply();
+                        Toast.makeText(this, v == 0 ? "多线程渲染：3D 光栅化交给第二个 CPU 核心并行（默认，更流畅，下次进入游戏生效）"
+                                : "单线程渲染：兼容性最好（下次进入游戏生效）",
                                 Toast.LENGTH_SHORT).show();
                         refreshPanel();
                     });
+            boolean proc64 = android.os.Build.VERSION.SDK_INT >= 23 && android.os.Process.is64Bit();
+            if (proc64) {
+                addChipRow(body, "NDS CPU 模式", new String[]{"JIT 加速", "兼容解释器"},
+                        prefs.getBoolean("ndsJit", true) ? 0 : 1, v -> {
+                            prefs.edit().putBoolean("ndsJit", v == 0).apply();
+                            Toast.makeText(this, v == 0 ? "JIT 加速：流畅度大幅提升（如白屏/花屏请切回兼容解释器，下次进入游戏生效）"
+                                    : "兼容解释器：速度较慢但最稳定（下次进入游戏生效）",
+                                    Toast.LENGTH_SHORT).show();
+                            refreshPanel();
+                        });
+            } else {
+                TextView ndsNote = new TextView(this);
+                ndsNote.setText("当前系统为 32 位（armeabi-v7a），内置 melonDS 0.9.3 核心没有 JIT 编译器，"
+                        + "只能解释执行 + 软件光栅化，因此大型 3D 游戏很难达到 PSP 的帧率；"
+                        + "已默认开启「多线程渲染」尽量利用两个 CPU 核心。");
+                ndsNote.setTextColor(Color.parseColor("#5A5B68"));
+                ndsNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                ndsNote.setLineSpacing(dp(2), 1f);
+                ndsNote.setPadding(dp(4), 0, dp(4), dp(8));
+                body.addView(ndsNote, wrapMatch());
+            }
         }
 
         // GBA/GB 渲染后端（仅非 libretro 平台生效）
