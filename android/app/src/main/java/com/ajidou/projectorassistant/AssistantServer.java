@@ -1141,8 +1141,19 @@ public class AssistantServer extends NanoHTTPD {
             if (!save && !f.isFile()) {
                 return json("{\"ok\":false,\"msg\":\"存档位 " + slot + " 还没有存档\"}");
             }
-            // 投递到渲染线程串行执行，避免与 nativeRunFrame 并发导致 core 损坏卡死
-            boolean ok = EmuRenderer.submitSaveLoad(f.getAbsolutePath(), save, 3000L);
+            // GPU 直出（GBA/NDS/PSP 硬件渲染）时手机未看画面就不会刷新 FrameCache，
+            // 不能再用 FrameCache.isRunning() 判断，否则会误报「游戏未在运行」。
+            if (!EmuRenderer.isActive()) {
+                return json("{\"ok\":false,\"msg\":\"游戏未在运行\"}");
+            }
+            // PSP 硬件直出下 libretro 即时存档不可用（读档会触发核心空指针崩溃），
+            // 明确提示改用游戏内记忆棒存档，避免手机端误以为点击没反应。
+            if ("psp".equals(context.getSharedPreferences("emu", 0).getString("curPlatform", "gba"))) {
+                return json("{\"ok\":false,\"msg\":\"PSP 请使用游戏内记忆棒存档（即时存档已停用）\"}");
+            }
+            // 投递到渲染线程串行执行，避免与 nativeRunFrame 并发导致 core 损坏卡死；
+            // NDS 状态较大，弱 CPU 上序列化耗时可能超过 3 秒，这里放宽到 8 秒。
+            boolean ok = EmuRenderer.submitSaveLoad(f.getAbsolutePath(), save, 8000L);
             String msg = save ? (ok ? "已存档到槽位 " + slot : "存档失败")
                               : (ok ? "已读取槽位 " + slot : "读档失败");
             return json("{\"ok\":" + ok + ",\"slot\":" + slot + ",\"msg\":\"" + msg + "\"}");

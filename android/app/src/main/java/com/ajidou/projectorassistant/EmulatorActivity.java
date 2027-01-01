@@ -1258,7 +1258,7 @@ public class EmulatorActivity extends Activity {
             tip.setText("PSP 使用游戏内「记忆棒存档」：在游戏里的存档点保存即可，"
                     + "进度会自动写入本机的记忆棒目录，下次进入同一游戏自动续上。\n\n"
                     + "即时存档（随时存/读）在 PSP 硬件直出模式下会导致核心崩溃，已停用。");
-            tip.setTextColor(Color.parseColor("#C9D0E0"));
+            tip.setTextColor(Color.parseColor("#2A2B36"));
             tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             tip.setPadding(dp(12), dp(14), dp(12), dp(14));
             body.addView(tip, wrapMatch());
@@ -1343,7 +1343,7 @@ public class EmulatorActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         row.addView(t);
         // 自动存档不允许手动存，但都可读可删
-        if (!auto) row.addView(miniBtn("存", v -> { saveStateTo(path); refreshPanel(); }));
+        if (!auto) row.addView(miniBtn("存", v -> saveStateTo(path)));
         if (f.exists()) {
             row.addView(miniBtn("读", v -> loadFrom(path)));
             row.addView(miniBtn("删", v -> {
@@ -1841,8 +1841,17 @@ public class EmulatorActivity extends Activity {
     private void saveStateTo(String path) {
         File f = new File(path);
         if (f.getParentFile() != null) f.getParentFile().mkdirs();
-        boolean ok = EmuRenderer.submitSaveLoad(path, true, 3000L);
-        Toast.makeText(this, ok ? "✅ 已存档" : "存档失败", Toast.LENGTH_SHORT).show();
+        // 存档/读档在渲染线程执行，NDS 状态较大在弱 CPU 上可能耗时一两秒；
+        // 不能阻塞 UI 线程（否则点按钮像卡死没反应），后台等待并回主线程反馈。
+        Toast.makeText(this, "正在存档…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            boolean ok = EmuRenderer.submitSaveLoad(path, true, 8000L);
+            handler.post(() -> {
+                if (isFinishing()) return;
+                Toast.makeText(this, ok ? "✅ 已存档" : "存档失败", Toast.LENGTH_SHORT).show();
+                refreshPanel();
+            });
+        }, "save-state").start();
     }
 
     private void loadFrom(String path) {
@@ -1850,9 +1859,15 @@ public class EmulatorActivity extends Activity {
             Toast.makeText(this, "还没有存档", Toast.LENGTH_SHORT).show();
             return;
         }
-        boolean ok = EmuRenderer.submitSaveLoad(path, false, 3000L);
-        Toast.makeText(this, ok ? "✅ 已读档" : "读档失败", Toast.LENGTH_SHORT).show();
-        closePanel();
+        Toast.makeText(this, "正在读档…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            boolean ok = EmuRenderer.submitSaveLoad(path, false, 8000L);
+            handler.post(() -> {
+                if (isFinishing()) return;
+                Toast.makeText(this, ok ? "✅ 已读档" : "读档失败", Toast.LENGTH_SHORT).show();
+                if (ok) closePanel();
+            });
+        }, "load-state").start();
     }
 
     private void scheduleAutoSave() {

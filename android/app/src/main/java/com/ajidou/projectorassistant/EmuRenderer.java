@@ -219,6 +219,9 @@ public class EmuRenderer implements SurfaceHolder.Callback {
         SaveTask(String path, boolean save) { this.path = path; this.save = save; }
     }
 
+    /** 模拟器界面是否仍存活（GPU 直出时 FrameCache 不更新，不能靠帧时间判断）。 */
+    public static boolean isActive() { return sActive != null; }
+
     /** 供服务端调用：把存档/读档任务投递到渲染线程，等待其完成并返回结果。 */
     public static boolean submitSaveLoad(String path, boolean save, long timeoutMs) {
         if (sActive == null) return false;

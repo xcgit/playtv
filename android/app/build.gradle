@@ -9,8 +9,8 @@ android {
         applicationId "com.ajidou.projectorassistant"
         minSdk 21
         targetSdk 34
-        versionCode 87
-        versionName "7.27"
+        versionCode 88
+        versionName "7.28"
 
         externalNativeBuild {
             cmake {

@@ -363,7 +363,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
 .tab{flex:1;border:none;background:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:var(--muted);cursor:pointer}
 .tab span{font-size:21px;line-height:1}
 .tab.active{color:var(--primary);font-weight:800}
-#toast{position:fixed;bottom:84px;left:50%;transform:translateX(-50%) translateY(20px);background:rgba(31,36,48,.94);color:#fff;padding:11px 18px;border-radius:11px;font-size:14px;max-width:88%;text-align:center;opacity:0;pointer-events:none;transition:.25s;z-index:100;line-height:1.5}
+#toast{position:fixed;bottom:84px;left:50%;transform:translateX(-50%) translateY(20px);background:rgba(31,36,48,.94);color:#fff;padding:11px 18px;border-radius:11px;font-size:14px;max-width:88%;text-align:center;opacity:0;pointer-events:none;transition:.25s;z-index:2000;line-height:1.5}
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 </style>
 </head>
@@ -1282,7 +1282,12 @@ function cycleVibrate(){
 const SavePicker=(()=>{
   let mask=null, isSave=true;
   async function open(save){
-    isSave=save; mask=$('saveMask');
+    isSave=save;
+    if(S.curPlatform==='psp'){
+      toast('PSP 即时存档已停用，请在游戏内使用记忆棒存档');
+      return;
+    }
+    mask=$('saveMask');
     $('saveTitle').textContent=save?'💾 存档':'📂 读取';
     $('saveSub').textContent=save?'保存到哪个存档位？':'从哪个存档位读取？';
     render(); mask.classList.add('show');

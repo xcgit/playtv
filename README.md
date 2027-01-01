@@ -71,7 +71,7 @@
 ```
 .
 ├── projector_assistant.py          # Python 版服务（FastAPI，端口 8899）
-├── 投影仪助手.apk                   # 预编译安装包（v7.27 / versionCode 87）
+├── 投影仪助手.apk                   # 预编译安装包（v7.28 / versionCode 88）
 └── android/                        # Android 工程
     ├── app/
     │   ├── build.gradle            # 构建配置（SDK 34，arm64-v8a / armeabi-v7a）
@@ -187,12 +187,14 @@ python projector_assistant.py
 - **PSP 启动后闪退（`sig=11 addr=0x8 stage=core:run`）**：v7.23 已修复（`ppsspp_skip_buffer_effects` 恒 disabled）。
 - **GBA 画面异常/黑屏**：设置里把「GBA 渲染后端」切到「软件兼容」（Canvas 软件绘制）；EGL 初始化失败时会自动回退，一般不会黑屏。
 - **NDS 画面异常/黑屏**：设置里把「NDS 渲染后端」切到「软件兼容」（Canvas 软件绘制）；EGL 初始化失败时会自动回退，一般不会黑屏。
+- **存档/读取点了没反应**：v7.28 已修复手机端提示被全屏手柄层遮挡、以及 GPU 直出下误判游戏未运行的问题；PSP 没有即时存档（硬件直出下会崩溃），请用游戏内「记忆棒存档」。
 - **手机预览画面帧率偏低**：手机预览仅在看流时按需推流（JPEG），投影仪本机游戏仍保持 60fps；不观看时不会占用资源。
 
 ---
 
 ## 版本
 
+- **v7.28**（versionCode 88）：修复存档/读档“点了没反应”：手机手柄页 `#toast` 层级低于全屏手柄层导致提示完全不可见（已提到最上层）；存档/读档改由后台线程执行并放宽超时到 8 秒，避免 NDS 等大状态序列化阻塞 UI；手机端存档的运行判断从 `FrameCache.isRunning()` 改为 `EmuRenderer.isActive()`，修复 GPU 直出下不看画面时误报「游戏未在运行」；PSP 禁用即时存档时明确提示改用游戏内记忆棒存档，投影仪端 PSP 说明文字改为深色可读。
 - **v7.27**（versionCode 87）：NDS 新增 GPU 直出渲染。melonDS 核心出 RGB565 双屏帧后不再走 `P.video` 整帧 CPU 转换 + `lockCanvas`/`setPixels`/`drawBitmap`，而是由 `gba_gles` 以 `GL_UNSIGNED_SHORT_5_6_5` 纹理直接上传，复用 GLES2 着色器缩放/锐化/CRT/旋转 + EGL 窗口 `eglSwapBuffers` 上屏；XRGB8888 仅在软件回退/手机预览时按需转换；EGL 失败自动回退 Canvas；设置新增「NDS 渲染后端」（GPU 直出 / 软件兼容）；`/api/emulator/status` 的 `diag` 追加 `nds565=宽x高 gpu=[...]`。
 - **v7.26**（versionCode 86）：GBA/GB 新增 GPU 直出渲染（`gba_gles.c`：纹理上传 + GLES2 着色器缩放/锐化/CRT/旋转 + EGL 窗口 `eglSwapBuffers` 上屏，直出模式手机预览按需回读）；EGL 失败自动回退 Canvas；设置新增「GBA 渲染后端」（GPU 直出 / 软件兼容）。mGBA 核心本身仍为 CPU 软件渲染（GBA 无 3D GPU）。
 - **v7.24**（versionCode 85）：修正实体手柄右四键在 PSP/PS1/NDS 下的映射（X→X/□、Y→Y/△，旧版 X/Y 被固定映射成 A/B 导致 △/□ 无反应），`/api/emulator/status` 新增 `hwraw` / `gameOn`，映射页按平台显示 ○×△□。
