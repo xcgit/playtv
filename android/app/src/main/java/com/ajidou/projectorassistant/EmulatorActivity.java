@@ -212,12 +212,22 @@ public class EmulatorActivity extends Activity {
                 MgbaCore.nativeSetHwRender(hwOn ? 1 : 0);
                 // GPU 直出：EGL 绑定 SurfaceView 窗口直接上屏，零 CPU 回读（彻底解决回读崩溃与卡顿）
                 EmuRenderer.setDirectHw(hwOn);
+                EmuRenderer.setDirectGba(false);
                 if (hwOn) FrameCache.setTargetFps(6); // 直出模式：仅手机手柄页打开时按 ~8fps 推预览
+            } else {
+                // PS1/NDS：同样走 libretro 软件渲染 + Canvas
+                EmuRenderer.setDirectHw(false);
+                EmuRenderer.setDirectGba(false);
             }
         } else {
             EmuRenderer.setMaxCatchUp(4);
             EmuRenderer.setPublishInterval(16);
-            FrameCache.setTargetFps(60);
+            // GBA/GB：mGBA 出帧后由 GLES 纹理直出（EGL 窗口上屏 + 着色器缩放/锐化/扫描线），
+            // 省掉 lockCanvas 软件拉伸与逐像素 Java 后处理；EGL 不可用时自动回退 Canvas。
+            boolean gbaHw = prefs.getBoolean("gbaHw", true);
+            EmuRenderer.setDirectHw(gbaHw);
+            EmuRenderer.setDirectGba(gbaHw);
+            FrameCache.setTargetFps(gbaHw ? 6 : 60);
         }
 
         if (!MgbaCore.nativeInit(romPath, savePath)) {
@@ -1453,6 +1463,17 @@ public class EmulatorActivity extends Activity {
                     });
         }
 
+        // GBA/GB 渲染后端（仅非 libretro 平台生效）
+        if (!isLibretroRom(romPath)) {
+            addChipRow(body, "GBA 渲染后端", new String[]{"GPU 直出", "软件兼容"},
+                    prefs.getBoolean("gbaHw", true) ? 0 : 1, v -> {
+                        prefs.edit().putBoolean("gbaHw", v == 0).apply();
+                        Toast.makeText(this, v == 0 ? "GPU 直出：纹理上传 + GLES 着色器上屏（下次进入游戏生效）"
+                                : "软件兼容：Canvas 软件绘制（下次进入游戏生效）",
+                                Toast.LENGTH_SHORT).show();
+                        refreshPanel();
+                    });
+        }
         // CRT 扫描线档位
         addChipRow(body, "CRT 扫描线", new String[]{"关闭", "弱", "中", "强"},
                 prefs.getInt("crt", 0), v -> {

@@ -49,7 +49,10 @@ public final class MgbaCore {
     public static native void nativeSetHwRender(int on);
     public static native int nativeGetHwRender();
     public static native String nativeHwRenderer();
-    /** GPU 直出：把 SurfaceView 的 Surface 交给 PSP EGL 桥接，零 CPU 回读 */
+    /** GBA/GB GPU 直出：上传当前帧纹理、着色器后处理后直接上屏；返回 false 需回退 Canvas。
+     *  PSP 直出的上屏在核心 runFrame 内完成，这里只返回直出是否可用。 */
+    public static native boolean nativePresent(int filter, int sharp, int crt, int rotation);
+    /** GPU 直出：把 SurfaceView 的 Surface 交给 EGL 桥接（PSP / GBA 共用），零 CPU 回读 */
     public static native void nativeAttachSurface(Object surface);
     public static native void nativeDetachSurface();
     /** GPU 直出是否真正建立；false 表示已降级软件，需回退 Canvas 绘制 */

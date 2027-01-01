@@ -50,7 +50,7 @@ foreach(mgba_tgt mgba mgba-static)
 endforeach()
 
 # ---- JNI bridge (GBA via mGBA + PSP/PS1/NDS via dlopen'd libretro cores) ----
-add_library(projemu SHARED mgba_jni.c psp_libretro.c)
+add_library(projemu SHARED mgba_jni.c psp_libretro.c gba_gles.c)
 target_compile_definitions(projemu PRIVATE USE_PTHREADS M_CORE_GBA M_CORE_GB)
 target_include_directories(projemu PRIVATE
         "${MGBA_DIR}/include"

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 #include <time.h>
 #include <android/log.h>
 #include <android/native_window.h>
@@ -19,6 +20,7 @@
 #include <mgba/core/cheats.h>
 #include <mgba-util/vfs.h>
 #include <mgba/gba/interface.h>
+#include "gba_gles.h"
 
 #define LOG_TAG "mgba_jni"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -324,18 +326,9 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeVideoHeight(JNIEnv* env, jobje
     return (jint) g.vh;
 }
 
-// 把 mGBA 帧缓冲(0x00BBGGRR, 小端内存 R,G,B,A)转成 Android ARGB_8888 int[]。
-// 绕开 GLES，兼容投影仪定制系统。返回写入的像素数。
-JNIEXPORT jint JNICALL
-Java_com_ajidou_projectorassistant_MgbaCore_nativeReadFrameArgb(JNIEnv* env, jobject thiz, jintArray out) {
-    if (sIsPsp) {
-        jsize cap = (*env)->GetArrayLength(env, out);
-        jint* dst = (*env)->GetIntArrayElements(env, out, NULL);
-        if (!dst) return 0;
-        int n = psp_read_frame_argb(dst, cap);
-        (*env)->ReleaseIntArrayElements(env, out, dst, 0);
-        return n;
-    }
+// 把 mGBA 帧缓冲(内存字节序 R,G,B,A)转成 Android ARGB_8888 int[]，返回写入像素数。
+// GPU 直出模式下仅在手机预览/软件回退路径按需调用，平时由 gba_gles 直接上传纹理。
+static int gba_copy_frame_argb(JNIEnv* env, jintArray out) {
     if (!g.video) return 0;
     jsize cap = (*env)->GetArrayLength(env, out);
     jsize n = (jsize) g.vw * (jsize) g.vh;
@@ -352,6 +345,19 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeReadFrameArgb(JNIEnv* env, job
     }
     (*env)->ReleaseIntArrayElements(env, out, dst, 0);
     return n;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativeReadFrameArgb(JNIEnv* env, jobject thiz, jintArray out) {
+    if (sIsPsp) {
+        jsize cap = (*env)->GetArrayLength(env, out);
+        jint* dst = (*env)->GetIntArrayElements(env, out, NULL);
+        if (!dst) return 0;
+        int n = psp_read_frame_argb(dst, cap);
+        (*env)->ReleaseIntArrayElements(env, out, dst, 0);
+        return n;
+    }
+    return gba_copy_frame_argb(env, out);
 }
 
 JNIEXPORT void JNICALL
@@ -417,8 +423,10 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeSampleRate(JNIEnv* env, jobjec
 
 JNIEXPORT jstring JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeDiag(JNIEnv* env, jobject thiz) {
-    const char* d = sIsPsp ? psp_diag() : "gba-core";
-    return (*env)->NewStringUTF(env, d);
+    if (sIsPsp) return (*env)->NewStringUTF(env, psp_diag());
+    char buf[192];
+    snprintf(buf, sizeof(buf), "gba-core %ux%u %s", g.vw, g.vh, gba_gles_info());
+    return (*env)->NewStringUTF(env, buf);
 }
 
 JNIEXPORT void JNICALL
@@ -446,23 +454,41 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeHwRenderer(JNIEnv* env, jobjec
     return (*env)->NewStringUTF(env, psp_hw_renderer());
 }
 
-// GPU 直出：把 SurfaceView 的 Surface 转成 ANativeWindow 交给 PSP EGL 桥接。
-// 注意 ANativeWindow_fromSurface 会 acquire 一个引用，需由 psp_detach_window 时 release。
+// GPU 直出：把 SurfaceView 的 Surface 转成 ANativeWindow 交给 EGL 桥接
+// （PSP 走 psp_libretro 的 EGL 状态，GBA/GB 走 gba_gles 的 GLES2 纹理直出）。
+// 注意 ANativeWindow_fromSurface 会 acquire 一个引用，由对应 detach 释放。
 JNIEXPORT void JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeAttachSurface(JNIEnv* env, jobject thiz, jobject surface) {
-    if (!surface) { psp_detach_window(); return; }
+    if (!surface) {
+        if (sIsPsp) psp_detach_window(); else gba_gles_detach();
+        return;
+    }
     ANativeWindow* win = ANativeWindow_fromSurface(env, surface);
-    LOGI("nativeAttachSurface: win=%p", (void*) win);
-    psp_attach_window((void*) win);
+    LOGI("nativeAttachSurface: win=%p psp=%d", (void*) win, sIsPsp ? 1 : 0);
+    if (sIsPsp) psp_attach_window((void*) win);
+    else gba_gles_attach((void*) win);
 }
 
 JNIEXPORT void JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeDetachSurface(JNIEnv* env, jobject thiz) {
-    psp_detach_window();
+    if (sIsPsp) psp_detach_window();
+    else gba_gles_detach();
+}
+
+// GBA/GB GPU 直出：上传当前帧纹理 + 着色器后处理后 eglSwapBuffers 上屏。
+// PSP 直出的上屏发生在核心 runFrame 内部（eglSwapBuffers），这里只报告是否直出可用。
+JNIEXPORT jboolean JNICALL
+Java_com_ajidou_projectorassistant_MgbaCore_nativePresent(JNIEnv* env, jobject thiz,
+        jint filter, jint sharp, jint crt, jint rotation) {
+    if (sIsPsp) return psp_is_direct_active() ? JNI_TRUE : JNI_FALSE;
+    if (!g.video) return JNI_FALSE;
+    return gba_gles_present(g.video, (int) g.vw, (int) g.vh,
+            (int) filter, (int) sharp, (int) crt, (int) rotation) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jint JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeReadPreviewArgb(JNIEnv* env, jobject thiz, jintArray out) {
+    if (!sIsPsp) return gba_copy_frame_argb(env, out);
     jsize cap = (*env)->GetArrayLength(env, out);
     jint* dst = (*env)->GetIntArrayElements(env, out, NULL);
     if (!dst) return 0;
@@ -473,12 +499,13 @@ Java_com_ajidou_projectorassistant_MgbaCore_nativeReadPreviewArgb(JNIEnv* env, j
 
 JNIEXPORT void JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeSetPreviewWant(JNIEnv* env, jobject thiz, jboolean on) {
-    psp_set_preview_want(on ? 1 : 0);
+    if (sIsPsp) psp_set_preview_want(on ? 1 : 0);
 }
 
 JNIEXPORT jboolean JNICALL
 Java_com_ajidou_projectorassistant_MgbaCore_nativeIsDirectActive(JNIEnv* env, jobject thiz) {
-    return psp_is_direct_active() ? JNI_TRUE : JNI_FALSE;
+    if (sIsPsp) return psp_is_direct_active() ? JNI_TRUE : JNI_FALSE;
+    return gba_gles_active() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL

@@ -69,6 +69,9 @@ public class EmuRenderer implements SurfaceHolder.Callback {
     private static volatile boolean sDirectHw = false;
     public static void setDirectHw(boolean on) { sDirectHw = on; }
     public static boolean isDirectHw() { return sDirectHw; }
+    // 直出平台：true = GBA/GB（mGBA 纹理上传 + GLES 着色器上屏）；false = PSP/PS1/NDS（核心自行上屏）
+    private static volatile boolean sDirectGba = false;
+    public static void setDirectGba(boolean on) { sDirectGba = on; }
 
     // 手机端画面推流节流：PSP 软件渲染时放宽到 50ms，把 CPU 让给 PPSSPP 软光栅
     private static volatile long sPublishIntervalMs = 16;
@@ -342,19 +345,22 @@ public class EmuRenderer implements SurfaceHolder.Callback {
                         if (now - nextFrameNs > FRAME_NS * 10) nextFrameNs = now; // resync after long stall
                     }
 
-                    // PSP GPU 直出：native 已把画面 blit 到 SurfaceView 窗口并 eglSwapBuffers，
+                    // GPU 直出：画面由 EGL 直接上屏（PSP 在核心 runFrame 内已完成，GBA/GB 在此
+                    // 上传纹理 + 着色器缩放/锐化/扫描线/旋转 + eglSwapBuffers），
                     // 这里绝不能 lockCanvas（会与 EGL 争抢窗口），只推进帧与音频。
-                    // 若 native 直出未建立（EGL 失败降级软件），则回退 Canvas 绘制避免黑屏。
-                    if (sDirectHw && MgbaCore.nativeIsDirectActive()) {
-                        // v7.18 直出模式手机预览：仅浏览器打开“手机手柄”页拉流时才回读，
-                        // 约 6fps 原生 glReadPixels + JPEG（PixelCopy 在投影仪 Android 8.0 上抓不到 SurfaceView）。
+                    // 若 native 直出未建立（EGL 失败降级软件），nativePresent 返回 false，回退 Canvas 绘制避免黑屏。
+                    if (sDirectHw && MgbaCore.nativePresent(filter, sharp, crt, rotation)) {
+                        // 直出模式手机预览：仅浏览器打开“手机手柄”页拉流时才回读，
+                        // 约 6fps 回读 + JPEG（不观看零开销）。
                         long pnow = System.currentTimeMillis();
                         if (pnow - lastPreviewCheckMs >= 250) {
                             lastPreviewCheckMs = pnow;
                             boolean want = FrameCache.isWatched();
                             if (want != previewWant) {
                                 previewWant = want;
-                                try { MgbaCore.nativeSetPreviewWant(want); } catch (Throwable ignore) {}
+                                if (!sDirectGba) {
+                                    try { MgbaCore.nativeSetPreviewWant(want); } catch (Throwable ignore) {}
+                                }
                             }
                         }
                         if (previewWant && pnow - lastPreviewMs >= 150) {
@@ -365,6 +371,11 @@ public class EmuRenderer implements SurfaceHolder.Callback {
                                 int got = MgbaCore.nativeReadPreviewArgb(argb);
                                 if (got == pw * ph) {
                                     vw = pw; vh = ph;
+                                    // GBA/GB 直出：预览帧同样叠加清晰度增强与 CRT 扫描线，与投影端观感一致
+                                    if (sDirectGba) {
+                                        if (sharp > 0) applyEnhance(argb, vw, vh);
+                                        if (crt > 0) applyCrt(argb, vw, vh, crt);
+                                    }
                                     lastPreviewMs = pnow;
                                     publishFrame();
                                 }
