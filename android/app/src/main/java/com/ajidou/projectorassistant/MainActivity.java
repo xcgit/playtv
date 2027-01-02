@@ -245,6 +245,7 @@ public class MainActivity extends Activity {
     private static final int[] PLAT_COLORS = {0xFF059669, 0xFF5B4FD6, 0xFFDC2626, 0xFFD97706};
 
     private static String platKey(GameInfo g) {
+        if (g.platform != null) return g.platform;
         String n = g.name == null ? "" : g.name.toLowerCase();
         String ext = n.contains(".") ? n.substring(n.lastIndexOf('.') + 1) : "";
         return AssistantServer.platformOfExt(ext);

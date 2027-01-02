@@ -394,7 +394,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
       <div class="upload-zone" id="uploadZone">
         <div class="upload-icon">📤</div>
         <div class="upload-title">点击选择文件</div>
-        <div class="upload-sub">APK / 游戏(ISO·CSO·PBP·GBA) / 文档 / 图片 / 视频 · 可多选 · 上传后可一键安装</div>
+        <div class="upload-sub">APK / 游戏(ISO·CSO·PBP·N64·GBA·ZIP) / 文档 / 图片 / 视频 · 可多选 · 上传后可一键安装</div>
         <div class="upload-tip">选不到 ISO 时，请在文件选择器里点「全部文件 / 浏览」再进对应目录；大游戏也可直接放投影仪 Download 目录，刷新游戏列表即可</div>
       </div>
       <input type="file" id="fileInput" multiple hidden accept=".apk,.iso,.cso,.zso,.pbp,.elf,.prx,.gba,.gb,.gbc,.zip,.7z,.bin,application/octet-stream,application/x-iso9660-image,*/*">
@@ -1417,10 +1417,10 @@ async function loadFiles(){try{S.files=await api('GET','/api/files');if($('statF
 function renderFiles(){const box=$('fileList');if(!S.files.length){box.innerHTML='<div class="empty">📂 暂无文件，去首页上传吧</div>';return;}box.innerHTML=S.files.map(f=>{const ops=(f.is_apk?'<button class="op install" data-act="install" data-name="'+esc(f.name)+'">安装</button>':'')+'<button class="op" data-act="download" data-name="'+esc(f.name)+'">下载</button><button class="op danger" data-act="delete" data-name="'+esc(f.name)+'">删除</button>';return '<div class="file-card"><div class="file-icon">'+f.icon+'</div><div class="file-main"><div class="file-name" title="'+esc(f.name)+'">'+esc(f.name)+'</div><div class="file-meta">'+esc(f.size)+' · '+esc(f.mtime)+'</div></div><div class="file-ops">'+ops+'</div></div>';}).join('');}
 async function loadApps(){const box=$('appList');box.innerHTML='<div class="empty">加载中…</div>';try{S.apps=await api('GET','/api/apps');if(!S.apps.length){box.innerHTML='<div class="empty">📦 未读取到第三方应用</div>';return;}box.innerHTML=S.apps.map(a=>'<div class="app-card"><div class="app-ic">📱</div><div class="app-pkg"><b>'+esc(a.label||a.package)+'</b><br><span style="color:#9AA1B1;font-size:11px">'+esc(a.package)+'</span></div><button class="op danger" data-act="uninstall" data-name="'+esc(a.package)+'">卸载</button></div>').join('');}catch(e){box.innerHTML='<div class="empty">加载失败：'+esc(e.message)+'</div>';}}
 const PLATS=[
-  {key:'gba',label:'GBA',cn:'GBA 掌机',icon:'🟢',color:'#059669',ext:'.gba/.gb/.gbc'},
+  {key:'gba',label:'GBA',cn:'GBA 掌机',icon:'🟢',color:'#059669',ext:'.gba/.gb/.gbc · zip'},
   {key:'psp',label:'PSP',cn:'PSP 掌机',icon:'🟣',color:'#5b4fd6',ext:'.iso/.cso/.pbp'},
   {key:'ps1',label:'PS1',cn:'PS1 主机',icon:'🔴',color:'#dc2626',ext:'.bin/.cue/.chd'},
-  {key:'n64',label:'N64',cn:'N64 主机',icon:'🟡',color:'#d97706',ext:'.n64/.z64/.v64'}
+  {key:'n64',label:'N64',cn:'N64 主机',icon:'🟡',color:'#d97706',ext:'.n64/.z64/.v64 · zip'}
 ];
 function platKey(g){return (g.platform||'GBA').toLowerCase();}
 function renderGameFilter(){
@@ -1432,7 +1432,7 @@ function renderGameFilter(){
 }
 function renderGameList(){
   const box=$('gameList');
-  if(!S.games.length){$('gameFilter').innerHTML='';box.innerHTML='<div class="empty">🎮 还没找到游戏<br><span style="font-size:12px">把 GBA(.gba/.gb/.gbc)、PSP(.iso/.cso/.pbp)、PS1(.bin/.cue/.chd)、N64(.n64/.z64/.v64) 游戏放进投影仪 Download 目录，再点「刷新」。PSP/PS1/N64 已同时支持 32 位与 64 位设备。</span></div>';return;}
+  if(!S.games.length){$('gameFilter').innerHTML='';box.innerHTML='<div class="empty">🎮 还没找到游戏<br><span style="font-size:12px">把 GBA(.gba/.gb/.gbc)、PSP(.iso/.cso/.pbp)、PS1(.bin/.cue/.chd)、N64(.n64/.z64/.v64) 游戏放进投影仪 Download 目录，再点「刷新」。单文件 ROM 也可以打包成 .zip（N64/PSP/PS1/GBA 均可，启动时自动解压）。PSP/PS1/N64 已同时支持 32 位与 64 位设备。</span></div>';return;}
   const shown=S.gameFilter==='all'?S.games:S.games.filter(g=>platKey(g)===S.gameFilter);
   if(!shown.length){box.innerHTML='<div class="empty">这个分类下还没有游戏<br><span style="font-size:12px">把对应 ROM 放进 Download 目录再点「刷新」</span></div>';return;}
   const groups=(S.gameFilter==='all')?PLATS:PLATS.filter(p=>p.key===S.gameFilter);

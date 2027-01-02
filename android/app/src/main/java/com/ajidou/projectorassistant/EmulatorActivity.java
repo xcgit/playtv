@@ -205,13 +205,27 @@ public class EmulatorActivity extends Activity {
         baseName = baseName.substring(0, baseName.lastIndexOf('.'));
         File romFile = new File(romPath);
         savePath = new File(romFile.getParentFile(), baseName + ".sav").getAbsolutePath();
+        // ZIP 压缩包：识别包内 ROM（n64/z64/v64、iso/cso/pbp、chd、gba 等单文件格式），
+        // 解压到应用缓存后再把解压路径交给核心；存档/即时存档仍按 zip 原名定位。
+        String runRomPath = romPath;
+        if (RomZip.isZip(romPath)) {
+            File ex = RomZip.resolve(this, romFile);
+            if (ex == null) {
+                Toast.makeText(this, "压缩包内没有可运行的游戏 ROM（支持 zip 里的 .n64/.z64/.v64/.iso/.cso/.pbp/.chd/.gba 等单文件 ROM）",
+                        Toast.LENGTH_LONG).show();
+                finish();
+                return;
+            }
+            runRomPath = ex.getAbsolutePath();
+        }
+        final String platKey = platformOf(romPath);
         prefs = getSharedPreferences("emu", MODE_PRIVATE);
         inputManager = (InputManager) getSystemService(INPUT_SERVICE);
 
         // PSP/PS1/N64 games run on libretro cores. Prepare a writable system
         // dir (assets) and save dir before init so the native bridge can dlopen
         // the right core from the native lib dir.
-        if (isLibretroRom(romPath)) {
+        if (!"gba".equals(platKey)) {
             File pspRoot = new File(getExternalFilesDir(null), "ppsspp");
             copyPspAssets();
             String libDir = getApplicationInfo().nativeLibraryDir;
@@ -224,7 +238,7 @@ public class EmulatorActivity extends Activity {
             // 减少渲染线程 int[] 拷贝与 PNG 编码对主循环的抢占。
             EmuRenderer.setPublishInterval(50);
             FrameCache.setTargetFps(20);
-            if ("psp".equals(platformOf(romPath))) {
+            if ("psp".equals(platKey)) {
                 MgbaCore.nativeSetPerfMode(prefs.getInt("pspPerf", 0));
                 // 默认启用 Mali/Adreno 等 GPU 的 GLES 硬件渲染；EGL 不可用时自动降级软件。
                 boolean hwOn = prefs.getBoolean("pspHw", true);
@@ -234,7 +248,7 @@ public class EmulatorActivity extends Activity {
                 EmuRenderer.setDirectGba(false);
                 EmuRenderer.setDirectPost(false);
                 if (hwOn) FrameCache.setTargetFps(6); // 直出模式：仅手机手柄页打开时按 ~8fps 推预览
-            } else if ("n64".equals(platformOf(romPath))) {
+            } else if ("n64".equals(platKey)) {
                 // N64：mupen64plus-next 核心 + GLideN64 直接在 GPU 上渲染到桥接层提供的离屏 FBO，
                 // 帧边界由桥 blit 到窗口默认帧缓冲并 eglSwapBuffers 上屏（与 PSP 同走直出通道：
                 // setDirectGba(false) 表示上屏在核心 runFrame 内完成，nativePresent 只报告直出状态）。
@@ -265,7 +279,7 @@ public class EmulatorActivity extends Activity {
             FrameCache.setTargetFps(gbaHw ? 6 : 60);
         }
 
-        if (!MgbaCore.nativeInit(romPath, savePath)) {
+        if (!MgbaCore.nativeInit(runRomPath, savePath)) {
             String reason = "无法加载游戏（格式不支持或文件损坏）";
             try {
                 String detail = MgbaCore.nativeLastError();
@@ -277,7 +291,7 @@ public class EmulatorActivity extends Activity {
         }
         sGameOn = true;
         // 记录当前游戏 baseName，供手机端 HTTP 存档/读档 API 定位存档文件
-        curPlatform = platformOf(romPath);
+        curPlatform = platKey;
         prefs.edit().putString("curBase", baseName).putString("curPlatform", curPlatform).apply();
 
         loadSettings();
@@ -311,6 +325,10 @@ public class EmulatorActivity extends Activity {
     private boolean isLibretroRom(String path) {
         if (path == null) return false;
         String p = path.toLowerCase();
+        if (p.endsWith(".zip")) {
+            // zip：包内是 N64/PSP/PS1 ROM 走 libretro，包内是 GBA/GB/GBC 走 mGBA
+            return !"gba".equals(platformOf(path));
+        }
         return p.endsWith(".iso") || p.endsWith(".cso") || p.endsWith(".zso")
                 || p.endsWith(".pbp") || p.endsWith(".elf") || p.endsWith(".prx")
                 || p.endsWith(".bin") || p.endsWith(".cue") || p.endsWith(".chd")
@@ -323,6 +341,11 @@ public class EmulatorActivity extends Activity {
     private String platformOf(String path) {
         if (path == null) return "gba";
         String p = path.toLowerCase();
+        if (p.endsWith(".zip")) {
+            // 打开压缩包看里面的 ROM 扩展名决定平台，识别不了按 GBA 处理
+            String zp = RomZip.platformOfZip(path);
+            return zp != null ? zp : "gba";
+        }
         if (p.endsWith(".n64") || p.endsWith(".z64") || p.endsWith(".v64")) return "n64";
         if (p.endsWith(".iso") || p.endsWith(".cso") || p.endsWith(".zso") || p.endsWith(".pbp")
                 || p.endsWith(".elf") || p.endsWith(".prx")) return "psp";

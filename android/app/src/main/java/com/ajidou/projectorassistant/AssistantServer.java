@@ -62,6 +62,7 @@ public class AssistantServer extends NanoHTTPD {
         public long mtime;
         public long played;      // 最近游玩时间戳，0 表示没玩过
         public String cover;     // 封面图绝对路径，null 表示无
+        public String platform;  // 平台：gba/psp/ps1/n64（.zip 按包内 ROM 识别）
     }
 
     /** 记录一次游玩（最近游玩排序用） */
@@ -97,6 +98,7 @@ public class AssistantServer extends NanoHTTPD {
                 g.mtime = f.lastModified();
                 g.played = sp.getLong("played_" + n, 0);
                 g.cover = findCover(f);
+                g.platform = platformOfFile(f, e);
                 out.add(g);
             }
         }
@@ -120,6 +122,23 @@ public class AssistantServer extends NanoHTTPD {
         if (isInStatic(e, "iso", "cso", "zso", "pbp", "elf", "prx")) return "psp";
         if (isInStatic(e, "bin", "cue", "chd", "ccd", "img", "toc", "m3u")) return "ps1";
         return "gba";
+    }
+
+    /** 按文件识别平台：.zip 打开看包内 ROM 扩展名（N64/PSP/PS1/GBA），其余按扩展名 */
+    public static String platformOfFile(File f, String ext) {
+        if ("zip".equals(ext)) {
+            String p = RomZip.platformOfZip(f);
+            if (p != null) return p;
+        }
+        return platformOfExt(ext);
+    }
+
+    /** 按文件识别平台（自行取扩展名） */
+    public static String platformOfFile(File f) {
+        if (f == null) return "gba";
+        String n = f.getName();
+        String e = n.contains(".") ? n.substring(n.lastIndexOf('.') + 1).toLowerCase() : "";
+        return platformOfFile(f, e);
     }
 
     private static boolean isInStatic(String v, String... arr) {
@@ -878,8 +897,7 @@ public class AssistantServer extends NanoHTTPD {
         for (GameInfo g : games) {
             if (!first) sb.append(",");
             first = false;
-            String lower = g.name.toLowerCase();
-            String plat = platformOfExt(lower.contains(".") ? lower.substring(lower.lastIndexOf('.') + 1) : "");
+            String plat = g.platform != null ? g.platform : platformOfFile(new File(g.path));
             String platLabel = "n64".equals(plat) ? "N64" : "psp".equals(plat) ? "PSP"
                     : "ps1".equals(plat) ? "PS1" : "GBA";
             sb.append("{\"name\":").append(quote(g.name))
