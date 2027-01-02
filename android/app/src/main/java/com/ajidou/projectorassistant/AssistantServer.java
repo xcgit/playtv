@@ -287,6 +287,9 @@ public class AssistantServer extends NanoHTTPD {
             if (uri.equals("/api/emulator/rotate") && method == Method.GET) {
                 return json("{\"rotation\":" + EmuRenderer.getRotationGlobal() + "}");
             }
+            if (uri.equals("/api/emulator/n64opt")) {
+                return handleN64Opt(session);
+            }
             if (uri.equals("/api/emulator/save") && method == Method.POST) {
                 return handleSaveLoad(session, true);
             }
@@ -1332,6 +1335,40 @@ public class AssistantServer extends NanoHTTPD {
         }
     }
 
+    /** N64 选项（排查用，也供网页/脚本设置）：GET 查看，POST 改 dynarec/threaded/lowres（0/1） */
+    private Response handleN64Opt(IHTTPSession session) {
+        try {
+            android.content.SharedPreferences sp = context.getSharedPreferences("emu", android.content.Context.MODE_PRIVATE);
+            boolean changed = false;
+            String v;
+            if ((v = session.getParms().get("dynarec")) != null) {
+                boolean b = "1".equals(v) || "true".equalsIgnoreCase(v);
+                sp.edit().putBoolean("n64Dynarec", b).apply();
+                MgbaCore.nativeSetN64Cpu(b);
+                changed = true;
+            }
+            if ((v = session.getParms().get("threaded")) != null) {
+                boolean b = "1".equals(v) || "true".equalsIgnoreCase(v);
+                sp.edit().putBoolean("n64Threaded", b).apply();
+                MgbaCore.nativeSetN64Threaded(b);
+                changed = true;
+            }
+            if ((v = session.getParms().get("lowres")) != null) {
+                boolean b = "1".equals(v) || "true".equalsIgnoreCase(v);
+                sp.edit().putBoolean("n64LowRes", b).apply();
+                MgbaCore.nativeSetN64LowRes(b);
+                changed = true;
+            }
+            return json("{\"ok\":true,\"changed\":" + changed
+                    + ",\"dynarec\":" + sp.getBoolean("n64Dynarec", true)
+                    + ",\"threaded\":" + sp.getBoolean("n64Threaded", false)
+                    + ",\"lowres\":" + sp.getBoolean("n64LowRes", false) + "}");
+        } catch (Exception e) {
+            Log.e(TAG, "n64opt error", e);
+            return json("{\"ok\":false,\"msg\":" + quote("n64opt error: " + e.getMessage()) + "}");
+        }
+    }
+
     private Response handleOpenSettings(IHTTPSession session) {
         try {
             String which = session.getParms().get("which");
@@ -1382,13 +1419,29 @@ public class AssistantServer extends NanoHTTPD {
         try {
             File cf = new File(context.getExternalFilesDir(null), "ppsspp/.psp_crash.log");
             if (cf.isFile()) {
-                byte[] b = new byte[(int) Math.min(cf.length(), 4096)];
+                byte[] b = new byte[(int) Math.min(cf.length(), 14000)];
                 java.io.FileInputStream fis = new java.io.FileInputStream(cf);
                 int n = fis.read(b);
                 fis.close();
                 if (n > 0) crash = new String(b, 0, n, "UTF-8").trim();
             }
         } catch (Throwable ignored) {}
+        String stderr = "";
+        try {
+            File ef = new File(context.getExternalFilesDir(null), "ppsspp/.psp_core.err");
+            if (ef.isFile() && ef.length() > 0) {
+                long len = ef.length();
+                int cap = 1200;
+                byte[] b = new byte[(int) Math.min(len, cap)];
+                java.io.FileInputStream fis = new java.io.FileInputStream(ef);
+                if (len > cap) fis.skip(len - cap);
+                int n = fis.read(b);
+                fis.close();
+                if (n > 0) stderr = new String(b, 0, n, "UTF-8").trim();
+            }
+        } catch (Throwable ignored) {}
+        String logcat = "";
+        try { logcat = logcatTail(); } catch (Throwable t) { logcat = ""; }
         String corelog = "";
         try {
             File lf = new File(context.getExternalFilesDir(null), "ppsspp/.psp_core.log");
@@ -1435,7 +1488,36 @@ public class AssistantServer extends NanoHTTPD {
                 + ",\"hwraw\":" + quote(hwRaw)
                 + ",\"gameOn\":" + gameOn
                 + ",\"crash\":" + quote(crash)
+                + ",\"stderr\":" + quote(stderr)
+                + ",\"logcat\":" + quote(logcat)
                 + ",\"corelog\":" + quote(corelog) + "}";
+    }
+
+    /** 读 logcat 中本应用相关的崩溃/渲染日志（Android 8 起未授权应用只能读自己 uid 的日志），只取尾部 */
+    private String logcatTail() {
+        StringBuilder all = new StringBuilder();
+        Process p = null;
+        try {
+            p = new ProcessBuilder("/system/bin/logcat", "-d", "-t", "800", "-v", "time", "-s",
+                    "GLideN64:V", "libc:F", "DEBUG:F", "AndroidRuntime:E",
+                    "mgba_jni:V", "libretro_bridge:V", "AssistantServer:V")
+                    .redirectErrorStream(true).start();
+            java.io.InputStream in = p.getInputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            int guard = 0;
+            while ((n = in.read(buf)) > 0 && guard < 40) {
+                all.append(new String(buf, 0, n, "UTF-8"));
+                guard++;
+            }
+            in.close();
+            p.destroy();
+        } catch (Throwable t) {
+            return "logcat 不可用: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+        }
+        String s = all.toString();
+        if (s.length() > 3500) s = s.substring(s.length() - 3500);
+        return s.trim();
     }
 
     /** 检测已连接的蓝牙/USB 手柄（InputDevice 方式） */

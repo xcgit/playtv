@@ -1398,7 +1398,9 @@ async function loadEmuDiag(){
       ['lastError', r.lastError||'（空）'],
       ['diag', r.diag||'（空）'],
       ['crash', r.crash||'（无崩溃记录）'],
-      ['corelog', r.corelog||'（无核心日志）']
+      ['stderr', r.stderr||'（空）'],
+      ['corelog', r.corelog||'（无核心日志）'],
+      ['logcat', r.logcat||'（空）']
     ];
     el.innerHTML=rows.map(([k,v])=>'<div style="margin-bottom:5px"><b>'+k+'</b>: <span style="white-space:pre-wrap">'+esc(String(v))+'</span></div>').join('');
   }catch(e){ el.textContent='获取失败：'+e.message; }

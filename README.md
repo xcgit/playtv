@@ -71,7 +71,7 @@
 ```
 .
 ├── projector_assistant.py          # Python 版服务（FastAPI，端口 8899）
-├── 投影仪助手.apk                   # 预编译安装包（v7.37 / versionCode 97）
+├── 投影仪助手.apk                   # 预编译安装包（v7.39 / versionCode 99）
 └── android/                        # Android 工程
     ├── app/
     │   ├── build.gradle            # 构建配置（SDK 34，arm64-v8a / armeabi-v7a）
@@ -196,6 +196,8 @@ python projector_assistant.py
 
 ## 版本
 
+- **v7.39**（versionCode 99）：**修复 N64 游戏启动约 1 秒必闪退**（`sig=6`，stderr `Invalid address ... passed to free: value not allocated`）。根因：桥接层 libretro 选项回调只对少数 key 返回 true，GLideN64 查询 `mupen64plus-MaxTxCacheSize` 时返回 false，核心全局变量保持初始值 **0**；`TextureCache::_checkCacheSize()` 里 `m_textures.size() >= 0` 恒成立，每建一张纹理都会对纹理链表 `back()/pop_back()`，第一次实际用到纹理（约第 50~70 帧）时对空链表弹出并 `free()` 非法节点，触发 bionic abort。修复：为所有未显式返回的 N64 核心选项补上默认值表（与 `libretro_core_options.h` 的 GLES2 默认一致，`MaxTxCacheSize=8000`、`txFilterMode=None`、`EnableCopyColorToRDRAM=Sync` 等）。实测「任天堂明星大乱斗」「纸片马力欧」均能正常进游戏并持续运行（`gameOn=true`、`stage=direct:swap`、47~53fps、无 crash/stderr）。
+- **v7.38**（versionCode 98）：N64 崩溃诊断增强：crash 记录补充 `libn64core/libc/libm/libdl/libc++` 映射基址与 abort message；核心 stdout/stderr 落盘为 `stderr`、抓取本应用 logcat 尾部为 `logcat`（`/api/emulator/status` 新增字段）；新增调试接口 `/api/emulator/n64opt?dynarec=&threaded=&lowres=`；网页「我的」页诊断卡显示 `stderr`/`logcat`。
 - **v7.37**（versionCode 97）：诊断入口更容易拿到——①网页「我的」页新增「🧪 模拟器 / 崩溃诊断」卡片（进入页面自动加载，点「刷新」可重取），直接显示 `平台/ABI`、`运行中/fps`、`lastError`、`diag`、`crash`、`corelog`，不用再手输 `/api/emulator/status`；②服务端路径匹配放宽：重复斜杠、末尾斜杠、或手输时把 `/api/...` 拼在 `/index.html` 后面都会被归一化，不再返回 `not found`。\n- **v7.36**（versionCode 96）：ZIP 解析改为自研容错读取器（不再依赖系统 `java.util.zip.ZipFile`）——用户的两个 zip（「纸片马力欧」「任天堂明星大乱斗」官方简中版）在设备上解析文件名时抛 `IllegalArgumentException: MALFORMED[1]`（包内为 GBK 文件名且未置 UTF-8 标志，Android 的 ZipFile 即便退回 GBK 也仍失败），导致整包被归到 GBA。现直接解析中央目录（支持 store/deflate、EOCD 搜索、前置数据偏移修正、zip64 尺寸、流式/data descriptor 包），文件名按 UTF-8 → GBK → 替换字符宽松解码；任意编码的 zip 都不会再「打不开」；诊断信息显示条目数/包内文件名/识别结果，若其实是 RAR/7z 改名会明确提示。已用真实「大乱斗」zip 实测：识别为 n64、解压出 16,793,600 字节 `.z64` 且 sha256 与原包内容一致（写法上自研解析器同时替代 ZIP 平台的读取与解压）。\n- **v7.35**（versionCode 95）：排查「zip 被归到 GBA」——①修复包内条目带 `./` 前缀（部分压缩工具整包路径形如 `./game.z64`）被误当隐藏文件跳过的问题；②魔数嗅探下限降到 64KB、候选条目扩到 16 个；③网页「我的」页新增「ZIP 识别诊断」：逐个列出 Download/上传目录里的 zip 的打开方式（UTF-8/GBK 回退/失败原因）、条目数、前 8 个条目名与大小、识别结果（如 `识别=n64:Super Mario 64.z64` 或 `未识别→GBA`），用于定位识别失败原因；空分类提示引导查看诊断。
 - **v7.34**（versionCode 94）：ZIP 识别健壮性——①`ZipFile` 默认 UTF-8 打开失败时（Windows 中文名 GBK 打包的 zip 会直接抛错，导致整包认不出来、只能落到 GBA 分类）自动退回 GBK 重试；②包内 ROM 扩展名不认识时（如 `.bin`/`.rom`）按文件头魔数嗅探 N64 ROM（`80 37 12 40` 等四种字节序），识别为 N64 并解压改名 `.z64` 交给核心；③网页「我的」页会显示应用版本号，可用于核对是否已装上对应版本。
 - **v7.33**（versionCode 93）：ROM 支持 ZIP 压缩包——新增 `RomZip` 工具：扫描游戏时打开 `.zip` 看包内 ROM 扩展名自动归到对应平台（`.n64/.z64/.v64`→N64、`.iso/.cso/.zso/.pbp/.elf/.prx`→PSP、`.chd/.img`→PS1、`.gba/.gb/.gbc`→GBA，支持 UTF-8 与 GBK 文件名）；启动时把包内单文件 ROM 解压到应用缓存（`cache/romzip/<压缩包名_大小_mtime>/<包内原名>`，同一 zip 直接复用、换包自动清理旧目录），再把解压路径交给核心，因此 N64/PSP/PS1/GBA 的 zip 都能直接玩；存档与即时存档仍按原 zip 名定位（N64 的 `.srm` 用包内 ROM 名，保持稳定）。`bin/cue`、`m3u` 这类多文件格式不支持从 zip 直接运行。

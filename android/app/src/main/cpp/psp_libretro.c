@@ -392,8 +392,11 @@ static void crash_handler(int sig, siginfo_t* info, void* uc) {
             }
 #endif
         }
-        // 2) 关键 so 的加载基址，用于把绝对 PC 换算成模块内偏移
+        // 2) 关键 so 的加载基址，用于把绝对 PC 换算成模块内偏移；
+        //    同时扫描匿名 rw 小映射，尝试找出 bionic 记录的 abort message
+        //    （std::terminate / __stack_chk_fail / fortify 等 abort 前都会 android_set_abort_message）。
         crash_write_str(fd, "\nmaps=");
+        int amfd = open("/proc/self/mem", O_RDONLY);
         int mfd = open("/proc/self/maps", O_RDONLY);
         if (mfd >= 0) {
             char mline[512];
@@ -403,9 +406,49 @@ static void crash_handler(int sig, siginfo_t* info, void* uc) {
                 if (r <= 0) break;
                 if (mline[mi] == '\n') {
                     mline[mi + 1] = 0;
-                    if (strstr(mline, "libretro.so") || strstr(mline, "libprojemu.so")
-                        || strstr(mline, "libGLESv2") || strstr(mline, "libEGL"))
+                    if (strstr(mline, "libn64core") || strstr(mline, "libretro.so")
+                        || strstr(mline, "libprojemu.so") || strstr(mline, "libGLESv2")
+                        || strstr(mline, "libEGL") || strstr(mline, "libc.so")
+                        || strstr(mline, "libm.so") || strstr(mline, "libc++")) {
                         crash_write_str(fd, mline);
+                    } else if (amfd >= 0) {
+                        unsigned long a = 0, b = 0;
+                        char perms[8] = {0};
+                        int noff = 0;
+                        if (sscanf(mline, "%lx-%lx %7s %*s %*s %*s %n", &a, &b, perms, &noff) >= 3
+                            && perms[0] == 'r' && perms[1] == 'w'
+                            && b > a && (b - a) <= 8192 && a >= 0x10000) {
+                            const char* nm = (noff > 0 && noff < (int) strlen(mline)) ? mline + noff : "";
+                            if (nm[0] == 0 || strstr(nm, "abort") != NULL) {
+                                unsigned char buf[512];
+                                ssize_t got = pread(amfd, buf, sizeof(buf), (off_t) a);
+                                if (got >= 16) {
+                                    // 布局 A（Android 7~10）：{ size_t size; char msg[]; }  size 在 0，msg 在 4
+                                    // 布局 B（Android 11+）：{ u64 magic1, magic2; size_t size; char msg[]; }  size 在 16，msg 在 20
+                                    static const int moff[2] = { 4, 20 };
+                                    for (int k = 0; k < 2; k++) {
+                                        int o = moff[k];
+                                        if (got < o + 2) continue;
+                                        size_t sz = *(size_t*) (buf + o - (int) sizeof(size_t));
+                                        if (sz < sizeof(size_t) + 2 || sz > (size_t) got) continue;
+                                        size_t len = sz - sizeof(size_t) - 1;
+                                        if (len == 0 || len > 300) continue;
+                                        if (buf[o + len] != 0) continue;
+                                        int ok = 1;
+                                        for (size_t j = 0; j < len; j++) {
+                                            unsigned char c = buf[o + j];
+                                            if ((c < 0x20 && c != '\n' && c != '\t') || c >= 0x7f) { ok = 0; break; }
+                                        }
+                                        if (ok) {
+                                            crash_write_str(fd, "\nabortmsg=");
+                                            write(fd, buf + o, len);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     mi = 0;
                 } else {
                     mi++;
@@ -413,6 +456,7 @@ static void crash_handler(int sig, siginfo_t* info, void* uc) {
             }
             close(mfd);
         }
+        if (amfd >= 0) close(amfd);
         crash_write_str(fd, "\n");
         close(fd);
         g_btFd = -1;
@@ -442,6 +486,19 @@ static void crash_install(const char* systemDir) {
         snprintf(lp, sizeof(lp), "%s", g_crashPath);
         char* dot = strstr(lp, ".psp_crash.log");
         if (dot) { strcpy(dot, ".psp_core.log"); unlink(lp); }
+        // stdout/stderr 重定向到 .psp_core.err：核心/GLideN64 用 printf/fprintf 打出的最后信息
+        //（含 bionic abort 提示、std 异常等）也会被留下来，随 /api/emulator/status 的 stderr 字段回传
+        strcpy(lp, g_crashPath);
+        dot = strstr(lp, ".psp_crash.log");
+        if (dot) {
+            strcpy(dot, ".psp_core.err");
+            int efd = open(lp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+            if (efd >= 0) {
+                dup2(efd, 1);
+                dup2(efd, 2);
+                if (efd > 2) close(efd);
+            }
+        }
     }
     STAGE("init");
     struct sigaction sa;
@@ -999,7 +1056,7 @@ static const char* fix_retry_path(void) {
 // 之前执行，一旦该帧末尾没有活动的 GLRenderStep（flush/readback 后 curRenderStep_=nullptr），
 // CopyToOutput 首行 draw_->SetScissorRect(0,0,480,272) 必然空指针崩溃。
 // 修复：始终上报 disabled，让核心走标准有缓冲渲染（内部 FBO → BackBuffer 绑定后 CopyToOutput）。
-#define FIX_RETRY_VER "7.37"
+#define FIX_RETRY_VER "7.39"
 static bool fix_retry_used(void) {
     const char* p = fix_retry_path();
     if (!p) return false;
@@ -1134,7 +1191,7 @@ static void lr_video_refresh(const void* data, unsigned width, unsigned height, 
         P.vrCalls++;
         P.lastPitch = (unsigned) width * 4;
         snprintf(g_vdiag, sizeof(g_vdiag),
-                 "ver=7.37 direct=1 fbo=%dx%d win=%dx%d gles=%d hw=%d egl=%d cpu=%s fm=%s",
+                 "ver=7.39 direct=1 fbo=%dx%d win=%dx%d gles=%d hw=%d egl=%d cpu=%s fm=%s",
                  H.fboW, H.fboH, H.winW, H.winH, H.glesMajor,
                  H.hwActive ? 1 : 0, H.eglReady ? 1 : 0, PSP_CPU_CORE, PSP_FAST_MEMORY);
         // 稳定输出若干帧后确认硬件渲染可用，清除崩溃探针与崩溃现场
@@ -1430,6 +1487,64 @@ static bool lr_environment(unsigned cmd, void* data) {
                 else if (!strcmp(key, "mupen64plus-astick-sensitivity")) v->value = "100";
                 // 部分游戏（如某些 ROM hack）需要可写 TLB 异常处理；保持核心默认（False）
                 else if (!strcmp(key, "mupen64plus-IgnoreTLBExceptions")) v->value = "False";
+                else {
+                    // 核心选项默认值兜底（与 libretro_core_options.h 一致，GLES2 变体）。
+                    // 关键：GET_VARIABLE 返回 false 时核心全局变量保持 0，而 MaxTxCacheSize 初始值就是 0，
+                    // 导致 TextureCache::_checkCacheSize() 里 `size() >= 0` 恒真、对（可能为空的）链表
+                    // pop_back/m_lru erase 非法节点 → free(野指针) SIGABRT（v7.38 实测 sig=6
+                    // "Invalid address ... passed to free"，所有 N64 游戏 50~70 帧必崩）。
+                    static const char* const n64Defaults[][2] = {
+                        { "mupen64plus-MaxTxCacheSize",            "8000" },
+                        { "mupen64plus-MaxHiResTxVramLimit",       "0" },
+                        { "mupen64plus-txFilterMode",              "None" },
+                        { "mupen64plus-txEnhancementMode",         "None" },
+                        { "mupen64plus-txFilterIgnoreBG",          "True" },
+                        { "mupen64plus-txHiresEnable",             "False" },
+                        { "mupen64plus-txCacheCompression",        "True" },
+                        { "mupen64plus-txHiresFullAlphaChannel",   "False" },
+                        { "mupen64plus-BilinearMode",              "standard" },
+                        { "mupen64plus-HybridFilter",              "False" },
+                        { "mupen64plus-DitheringPattern",          "False" },
+                        { "mupen64plus-DitheringQuantization",     "False" },
+                        { "mupen64plus-RDRAMImageDitheringMode",   "False" },
+                        { "mupen64plus-EnableLODEmulation",        "True" },
+                        { "mupen64plus-EnableCopyAuxToRDRAM",      "False" },
+                        { "mupen64plus-EnableCopyColorToRDRAM",    "Sync" },
+                        { "mupen64plus-EnableCopyColorFromRDRAM",  "False" },
+                        { "mupen64plus-EnableCopyDepthToRDRAM",    "Software" },
+                        { "mupen64plus-BackgroundMode",            "OnePiece" },
+                        { "mupen64plus-CorrectTexrectCoords",      "Off" },
+                        { "mupen64plus-EnableInaccurateTextureCoordinates", "False" },
+                        { "mupen64plus-EnableTexCoordBounds",      "False" },
+                        { "mupen64plus-EnableNativeResTexrects",   "Disabled" },
+                        { "mupen64plus-EnableFragmentDepthWrite",  "False" },
+                        { "mupen64plus-EnableN64DepthCompare",     "False" },
+                        { "mupen64plus-EnableOverscan",            "Enabled" },
+                        { "mupen64plus-OverscanTop",               "0" },
+                        { "mupen64plus-OverscanLeft",              "0" },
+                        { "mupen64plus-OverscanRight",             "0" },
+                        { "mupen64plus-OverscanBottom",            "0" },
+                        { "mupen64plus-EnableEnhancedTextureStorage", "False" },
+                        { "mupen64plus-EnableHiResAltCRC",         "False" },
+                        { "mupen64plus-EnableEnhancedHighResStorage", "False" },
+                        { "mupen64plus-GLideN64IniBehaviour",      "late" },
+                        { "mupen64plus-virefresh",                 "Auto" },
+                        { "mupen64plus-ForceDisableExtraMem",      "False" },
+                        { "mupen64plus-CountPerOp",                "0" },
+                        { "mupen64plus-CountPerOpDenomPot",        "0" },
+                        { "mupen64plus-r-cbutton",                 "C1" },
+                        { "mupen64plus-l-cbutton",                 "C2" },
+                        { "mupen64plus-d-cbutton",                 "C3" },
+                        { "mupen64plus-u-cbutton",                 "C4" },
+                        { "mupen64plus-pak2",                      "none" },
+                        { "mupen64plus-pak3",                      "none" },
+                        { "mupen64plus-pak4",                      "none" },
+                    };
+                    size_t di;
+                    for (di = 0; di < sizeof(n64Defaults) / sizeof(n64Defaults[0]); di++) {
+                        if (!strcmp(key, n64Defaults[di][0])) { v->value = n64Defaults[di][1]; break; }
+                    }
+                }
             }
             return v->value != NULL;
         }
@@ -1786,7 +1901,7 @@ void psp_run_frame(void) {
     if (P.phoneKeys != 0 && (psp_now_ms() - P.phoneKeysAt) > 1200) P.phoneKeys = 0;
     STAGE("core:run");
     snprintf(g_vdiag, sizeof(g_vdiag),
-             "ver=7.37 direct=%d vr=%lu hw=%d egl=%d cpu=%s fm=%s gles=%d",
+             "ver=7.39 direct=%d vr=%lu hw=%d egl=%d cpu=%s fm=%s gles=%d",
              H.direct ? 1 : 0, P.vrCalls, H.hwActive ? 1 : 0, H.eglReady ? 1 : 0,
              PSP_CPU_CORE, PSP_FAST_MEMORY, H.glesMajor);
     C.run();
