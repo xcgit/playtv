@@ -539,6 +539,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
     <section id="tab-me" class="tab-page">
       <div class="info-card"><h3>设备信息</h3><div id="infoRows"></div></div>
       <div class="info-card"><h3>🧪 ZIP 识别诊断</h3><div id="zipDiag" style="font-size:11px;line-height:1.65;word-break:break-all;color:var(--muted)">加载中…</div></div>
+      <div class="info-card"><h3>🧪 模拟器 / 崩溃诊断 <button id="btnEmuDiag" style="float:right;font-size:11px;padding:2px 8px">刷新</button></h3><div id="emuDiag" style="font-size:11px;line-height:1.65;word-break:break-all;color:var(--muted)">加载中…</div></div>
       <div class="info-card">
         <h3>📋 剪贴板互传</h3>
         <div style="font-size:12px;color:var(--muted);margin-bottom:8px">手机与投影仪之间传文字，输 WiFi 密码 / 网址很方便</div>
@@ -1386,6 +1387,22 @@ const RemoteCtl=(()=>{
   }
   return {refresh,press,setVolume,enable,bind};
 })();
+async function loadEmuDiag(){
+  const el=$('emuDiag'); if(!el) return;
+  el.textContent='加载中…';
+  try{
+    const r=await api('GET','/api/emulator/status');
+    const rows=[
+      ['平台 / ABI', (r.platform||'?')+' / '+(r.abi||'?')],
+      ['运行中', r.gameOn?('是 · '+r.fps+'fps'):'否'],
+      ['lastError', r.lastError||'（空）'],
+      ['diag', r.diag||'（空）'],
+      ['crash', r.crash||'（无崩溃记录）'],
+      ['corelog', r.corelog||'（无核心日志）']
+    ];
+    el.innerHTML=rows.map(([k,v])=>'<div style="margin-bottom:5px"><b>'+k+'</b>: <span style="white-space:pre-wrap">'+esc(String(v))+'</span></div>').join('');
+  }catch(e){ el.textContent='获取失败：'+e.message; }
+}
 async function init(){
   SpeedPicker.bind();
   FpsPicker.bind();
@@ -1394,6 +1411,8 @@ async function init(){
   CrtPicker.bind();
   SavePicker.bind();
   RemoteCtl.bind();
+  loadEmuDiag();
+  if($('btnEmuDiag'))$('btnEmuDiag').addEventListener('click',loadEmuDiag);
   try{
     S.info=await api('GET','/api/info');
     $('deviceName').textContent=S.info.device+'  ·  '+(S.info.version||'v3.3');
@@ -1644,7 +1663,7 @@ function uploadFiles(files){
     uploadQueue=uploadQueue.then(()=>uploadOne(file));
   });
 }
-function switchTab(tab){document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));document.querySelectorAll('.tab-page').forEach(p=>p.classList.toggle('active',p.id==='tab-'+tab));if(tab==='files')loadFiles();if(tab==='apps')loadApps();if(tab==='browse')loadBrowse('');if(tab==='games')loadGames();if(tab==='remote')RemoteCtl.refresh();try{PadMapCtl.onTab(tab==='padmap');}catch(e){}window.scrollTo(0,0);}
+function switchTab(tab){document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));document.querySelectorAll('.tab-page').forEach(p=>p.classList.toggle('active',p.id==='tab-'+tab));if(tab==='files')loadFiles();if(tab==='apps')loadApps();if(tab==='browse')loadBrowse('');if(tab==='games')loadGames();if(tab==='remote')RemoteCtl.refresh();if(tab==='me')loadEmuDiag();try{PadMapCtl.onTab(tab==='padmap');}catch(e){}window.scrollTo(0,0);}
 async function loadBrowse(path){const box=$('browseList');box.innerHTML='<div class="empty">加载中…</div>';try{const url='/api/browse'+(path?'?path='+encodeURIComponent(path):'');const d=await api('GET',url);$('browsePath').textContent='📍 '+d.path;if(!d.items.length){box.innerHTML='<div class="empty">📂 此目录为空</div>';return;}let html='';if(d.parent)html+='<div class="browse-item" data-act="browse-enter" data-name="'+esc(d.parent)+'"><div class="bi">↩️</div><div class="bm"><div class="bn">返回上级</div><div class="bm2">..</div></div></div>';html+=d.items.map(f=>{const op=f.is_apk?'<button class="op install" data-act="install-path" data-name="'+esc(f.path)+'">安装</button>':'';return '<div class="browse-item" data-act="'+(f.isDir?'browse-enter':'browse-file')+'" data-name="'+esc(f.path)+'"><div class="bi">'+f.icon+'</div><div class="bm"><div class="bn">'+esc(f.name)+'</div><div class="bm2">'+(f.isDir?'文件夹':esc(f.size)+' · '+esc(f.mtime))+'</div></div><div class="bop">'+op+'</div></div>';}).join('');box.innerHTML=html;}catch(e){box.innerHTML='<div class="empty">加载失败：'+esc(e.message)+'</div>';}}
 document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>switchTab(b.dataset.tab)));
 $('uploadZone').addEventListener('click',()=>$('fileInput').click());

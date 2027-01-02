@@ -185,6 +185,12 @@ public class AssistantServer extends NanoHTTPD {
     @Override
     public Response serve(IHTTPSession session) {
         String uri = session.getUri();
+        if (uri == null) uri = "/";
+        // 容错：重复斜杠、末尾斜杠，以及手动在地址栏把 /api/... 拼在 /index.html 后面
+        uri = uri.replaceAll("/{2,}", "/");
+        int idxHtml = uri.indexOf("/index.html/");
+        if (idxHtml >= 0) uri = uri.substring(idxHtml + "/index.html".length());
+        if (uri.length() > 1 && uri.endsWith("/")) uri = uri.substring(0, uri.length() - 1);
         Method method = session.getMethod();
         try {
             if (uri.equals("/") || uri.equals("/index.html")) {
