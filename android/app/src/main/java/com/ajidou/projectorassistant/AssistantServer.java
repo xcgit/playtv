@@ -828,8 +828,12 @@ public class AssistantServer extends NanoHTTPD {
             ver = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName;
         } catch (Exception ignore) {}
         StringBuilder zd = new StringBuilder("[");
-        zd.append(quote("扫描目录: " + romDir.getAbsolutePath() + " (可读=" + romDir.canRead() + ") | "
-                + uploadDir.getAbsolutePath()));
+        File[] rl = romDir.listFiles();
+        File[] ul = uploadDir.listFiles();
+        zd.append(quote("扫描目录: " + romDir.getAbsolutePath() + " (可列出=" + (rl != null)
+                + ", 文件数=" + (rl == null ? -1 : rl.length) + ") | "
+                + uploadDir.getAbsolutePath() + " (可列出=" + (ul != null)
+                + ", 文件数=" + (ul == null ? -1 : ul.length) + ")"));
         int zn = 0;
         for (File dir : new File[]{romDir, uploadDir}) {
             File[] list = dir.listFiles();

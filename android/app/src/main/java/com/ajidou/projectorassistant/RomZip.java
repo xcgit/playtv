@@ -3,13 +3,17 @@ package com.ajidou.projectorassistant;
 import android.content.Context;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
+import java.nio.charset.CodingErrorAction;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.zip.Inflater;
+import java.util.zip.InflaterInputStream;
 
 /**
  * ZIP 压缩包 ROM 支持：从 .zip 里识别可运行的单文件 ROM（N64/PSP/PS1/GBA 等），
@@ -20,6 +24,9 @@ import java.util.zip.ZipFile;
  * - 解压目录为 {{压缩包名_大小_mtime/包内原文件名}}，同一 zip 多次启动直接复用；
  *   换包后自动清理旧解压目录。
  * - 存档仍按原 zip 名定位（EmulatorActivity 的 savePath / baseName 都来自 zip），不会因解压丢失。
+ * - 不依赖系统 java.util.zip.ZipFile：它遇到非 UTF-8/GBK 的怪文件名会直接抛
+ *   IllegalArgumentException("MALFORMED[..]") 导致整包打不开；这里自己解析中央目录 +
+ *   Inflater 流式解压，文件名用宽松解码（UTF-8 → GBK → 替换字符），任何编码都能读。
  */
 public final class RomZip {
     private RomZip() {}
@@ -32,6 +39,9 @@ public final class RomZip {
     private static final String[] EXT_PSP = {"iso", "cso", "zso", "pbp", "elf", "prx"};
     private static final String[] EXT_PS1 = {"chd", "img"};
     private static final String[] EXT_GBA = {"gba", "gb", "gbc"};
+
+    private static final Charset UTF8 = Charset.forName("UTF-8");
+    private static final Charset GBK = Charset.forName("GBK");
 
     public static boolean isZip(String path) {
         return path != null && path.toLowerCase().endsWith(".zip");
@@ -63,33 +73,168 @@ public final class RomZip {
         return null;
     }
 
-    /** 压缩包内命中 ROM 的条目信息 */
-    private static final class Hit {
-        ZipEntry entry;
-        String baseName;   // 去掉目录后的文件名（展示/记录）
-        String outName;    // 解压后的文件名（魔数嗅探识别时改为 .z64，保证核心按 N64 路由）
-        String ext;
-        String platform;
+    // ------------------------------------------------------------------
+    // 自研 ZIP 读取（只依赖 RandomAccessFile + Inflater，支持 store/deflate、zip64 尺寸）
+    // ------------------------------------------------------------------
+
+    private static final int SIG_EOCD = 0x06054b50;
+    private static final int SIG_CD = 0x02014b50;
+    private static final int SIG_LFH = 0x04034b50;
+
+    /** 中央目录里的一个条目 */
+    private static final class Ent {
+        String name;          // 宽松解码后的完整路径名
+        String base;          // 去掉目录、过滤隐藏/垃圾后的文件名；不可用为 null
+        int flags;
+        int method;
+        long csize;
+        long usize;
+        long lho;             // 本地头在文件中的绝对偏移（已含 prepended 数据修正）
+        long dataOff;         // 压缩数据起始偏移（首次访问时算出）
     }
 
-    private static Hit makeHit(ZipEntry e, String outName, String ext, String platform) {
-        Hit h = new Hit();
-        h.entry = e;
-        h.baseName = outName;
-        h.outName = outName;
-        h.ext = ext;
-        h.platform = platform;
-        return h;
+    private static int u16(byte[] b, int o) {
+        return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8);
     }
 
-    private static ZipFile open(File zip) throws IOException {
-        try {
-            return new ZipFile(zip);
-        } catch (IOException | IllegalArgumentException e) {
-            // 包内文件名不是 UTF-8（Windows 中文名 GBK 打包的 zip 常会让默认解析直接抛错，
-            // 表现为整个 zip 认不出来）→ 退回 GBK 重新打开
-            return new ZipFile(zip, Charset.forName("GBK"));
+    private static long u32(byte[] b, int o) {
+        return ((long) (b[o] & 0xff)) | (((long) (b[o + 1] & 0xff)) << 8)
+                | (((long) (b[o + 2] & 0xff)) << 16) | (((long) (b[o + 3] & 0xff)) << 24);
+    }
+
+    private static long u64(byte[] b, int o) {
+        return (u32(b, o) & 0xffffffffL) | ((u32(b, o + 4) & 0xffffffffL) << 32);
+    }
+
+    /** 宽松解码文件名：UTF-8 严格 → GBK 严格 → UTF-8 替换字符（保证永不抛异常） */
+    private static String decodeName(byte[] b, int flags) {
+        if ((flags & 0x800) != 0) return new String(b, UTF8);
+        for (Charset cs : new Charset[]{UTF8, GBK}) {
+            try {
+                return cs.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(b)).toString();
+            } catch (Exception ignored) {
+            }
         }
+        return new String(b, UTF8);
+    }
+
+    private static long findEocd(RandomAccessFile raf, long len) throws IOException {
+        if (len < 22) return -1;
+        int tail = (int) Math.min(len, 65557L); // 22 + 65535 注释上限
+        byte[] buf = new byte[tail];
+        raf.seek(len - tail);
+        raf.readFully(buf);
+        for (int i = tail - 22; i >= 0; i--) {
+            if (u32(buf, i) == SIG_EOCD && u16(buf, i + 20) == tail - 22 - i) {
+                return len - tail + i;
+            }
+        }
+        return -1;
+    }
+
+    private static List<Ent> readEntries(RandomAccessFile raf, long len) throws IOException {
+        long eocd = findEocd(raf, len);
+        if (eocd < 0) throw new IOException("不是 zip：找不到中央目录结尾记录（EOCD）");
+        byte[] eb = new byte[22];
+        raf.seek(eocd);
+        raf.readFully(eb);
+        long total = u16(eb, 10);
+        long cdSize = u32(eb, 12);
+        long cdOff = u32(eb, 16);
+        // zip64：EOCD 里字段溢出时到 locator 里找 zip64 EOCD
+        if (total == 0xffff || cdSize == 0xffffffffL || cdOff == 0xffffffffL) {
+            long loc = eocd - 20;
+            if (loc >= 0) {
+                byte[] lb = new byte[20];
+                raf.seek(loc);
+                raf.readFully(lb);
+                if (u32(lb, 0) == 0x07064b50) {
+                    long z64 = u64(lb, 8);
+                    if (z64 >= 0 && z64 + 56 <= len) {
+                        byte[] zb = new byte[56];
+                        raf.seek(z64);
+                        raf.readFully(zb);
+                        if (u32(zb, 0) == 0x06064b50) {
+                            total = u64(zb, 32);
+                            cdSize = u64(zb, 40);
+                            cdOff = u64(zb, 48);
+                        }
+                    }
+                }
+            }
+        }
+        // 中央目录实际结束于 EOCD 前；若文件头有前置数据（自解压等），按实际位置修正偏移
+        long delta = 0;
+        long cdStart = eocd - cdSize;
+        if (cdStart < 0 || cdStart + cdSize > len) throw new IOException("zip 中央目录越界（包损坏或非 zip）");
+        if (cdStart != cdOff) {
+            long d = cdStart - cdOff;
+            // 仅当修正后头部签名成立时采用
+            if (cdSize >= 46 && cdStart + 4 <= len) {
+                byte[] sig = new byte[4];
+                raf.seek(cdStart);
+                raf.readFully(sig);
+                if (u32(sig, 0) == SIG_CD && cdOff > 0) delta = d;
+            }
+        }
+        List<Ent> list = new ArrayList<>();
+        long pos = cdStart;
+        long end = cdStart + cdSize;
+        byte[] fixed = new byte[46];
+        int read = 0;
+        while (pos + 46 <= end && read < total) {
+            raf.seek(pos);
+            raf.readFully(fixed);
+            if (u32(fixed, 0) != SIG_CD) break;
+            Ent e = new Ent();
+            e.flags = u16(fixed, 8);
+            e.method = u16(fixed, 10);
+            e.csize = u32(fixed, 20);
+            e.usize = u32(fixed, 24);
+            int nameLen = u16(fixed, 28);
+            int extraLen = u16(fixed, 30);
+            int commentLen = u16(fixed, 32);
+            e.lho = u32(fixed, 42);
+            long recLen = 46L + nameLen + extraLen + commentLen;
+            if (pos + recLen > end) break;
+            byte[] nameBytes = new byte[nameLen];
+            if (nameLen > 0) {
+                raf.seek(pos + 46);
+                raf.readFully(nameBytes);
+            }
+            // zip64 扩展字段：按顺序补 usize / csize / lho
+            if (e.usize == 0xffffffffL || e.csize == 0xffffffffL || e.lho == 0xffffffffL) {
+                byte[] extra = new byte[extraLen];
+                if (extraLen > 0) {
+                    raf.seek(pos + 46 + nameLen);
+                    raf.readFully(extra);
+                }
+                int p = 0;
+                while (p + 4 <= extraLen) {
+                    int id = u16(extra, p);
+                    int sz = u16(extra, p + 2);
+                    p += 4;
+                    if (id == 0x0001) {
+                        if (e.usize == 0xffffffffL && p + 8 <= extraLen) { e.usize = u64(extra, p); p += 8; }
+                        if (e.csize == 0xffffffffL && p + 8 <= extraLen) { e.csize = u64(extra, p); p += 8; }
+                        if (e.lho == 0xffffffffL && p + 8 <= extraLen) { e.lho = u64(extra, p); p += 8; }
+                        break;
+                    }
+                    p += sz;
+                }
+            }
+            e.name = decodeName(nameBytes, e.flags);
+            e.base = cleanBase(e.name);
+            e.lho = e.lho + delta;
+            e.dataOff = -1;
+            list.add(e);
+            pos += recLen;
+            read++;
+        }
+        return list;
     }
 
     /** 条目文件名是否可用（跳过目录、__MACOSX 与隐藏文件），返回去目录后的文件名 */
@@ -105,53 +250,165 @@ public final class RomZip {
             if ("__MACOSX".equals(seg)) return null;
             base = seg;
         }
-        return base;
+        if (base == null) return null;
+        // 去掉控制字符，替换文件名非法字符（仅用于解压输出，展示名保留原名也可）
+        StringBuilder sb = new StringBuilder(base.length());
+        for (int i = 0; i < base.length(); i++) {
+            char c = base.charAt(i);
+            if (c < 0x20 || c == 0x7f) continue;
+            sb.append(c);
+        }
+        String out = sb.toString().trim();
+        if (out.isEmpty() || out.equals(".") || out.equals("..")) return null;
+        return out;
     }
 
-    /** 读条目头 4 字节判断是否为 N64 ROM 魔数（.z64/.n64/.v64 及字交换变体） */
-    private static boolean isN64Magic(ZipFile zf, ZipEntry e) {
-        InputStream in = null;
-        try {
-            in = zf.getInputStream(e);
-            byte[] b = new byte[4];
-            int got = 0;
-            while (got < 4) {
-                int r = in.read(b, got, 4 - got);
-                if (r <= 0) break;
-                got += r;
+    /** 计算压缩数据起始偏移（读本地文件头） */
+    private static long dataOffset(RandomAccessFile raf, Ent e) throws IOException {
+        if (e.dataOff >= 0) return e.dataOff;
+        if (e.lho < 0 || e.lho + 30 > raf.length()) throw new IOException("本地文件头越界: " + e.name);
+        byte[] lh = new byte[30];
+        raf.seek(e.lho);
+        raf.readFully(lh);
+        if (u32(lh, 0) != SIG_LFH) throw new IOException("本地文件头签名不匹配: " + e.name);
+        int nameLen = u16(lh, 26);
+        int extraLen = u16(lh, 28);
+        e.dataOff = e.lho + 30 + nameLen + extraLen;
+        return e.dataOff;
+    }
+
+    /** 以流的方式读出一个条目的解压后数据（store 直接读、deflate 用 Inflater 流式解压） */
+    private static InputStream openEntry(RandomAccessFile raf, Ent e, long[] consumed) throws IOException {
+        long off = dataOffset(raf, e);
+        long len = raf.length();
+        if (off < 0 || off > len) throw new IOException("数据偏移越界: " + e.name);
+        long avail = len - off;
+        long csize = e.csize > 0 ? e.csize : avail;
+        if (csize > avail) csize = avail;
+        final long dataLen = csize;
+        final RandomAccessFile f = raf;
+        final long start = off;
+        final int method = e.method;
+        if (method == 0) {
+            final long used = start + dataLen;
+            consumed[0] = used;
+            return new InputStream() {
+                long pos = start;
+                @Override public int read() throws IOException {
+                    if (pos >= used) return -1;
+                    f.seek(pos);
+                    int c = f.read();
+                    if (c >= 0) pos++;
+                    return c;
+                }
+                @Override public int read(byte[] b, int off, int l) throws IOException {
+                    if (pos >= used) return -1;
+                    int n = (int) Math.min(l, used - pos);
+                    f.seek(pos);
+                    int r = f.read(b, off, n);
+                    if (r > 0) pos += r;
+                    return r <= 0 ? -1 : r;
+                }
+            };
+        }
+        if (method != 8) throw new IOException("不支持的压缩方式 " + method + ": " + e.name);
+        final Inflater inf = new Inflater(true);
+        final byte[] inBuf = new byte[64 * 1024];
+        final long dataEnd = start + dataLen;
+        consumed[0] = dataEnd;
+        final InputStream rawIn = new InputStream() {
+            long pos = start;
+            boolean eof = false;
+            @Override public int read() throws IOException {
+                byte[] one = new byte[1];
+                int n = read(one, 0, 1);
+                return n <= 0 ? -1 : (one[0] & 0xff);
             }
-            if (got < 4) return false;
-            int v = ((b[0] & 0xff) << 24) | ((b[1] & 0xff) << 16) | ((b[2] & 0xff) << 8) | (b[3] & 0xff);
-            return v == 0x80371240 || v == 0x37804012 || v == 0x40123780 || v == 0x12408037;
+            @Override public int read(byte[] b, int off, int l) throws IOException {
+                if (eof || l == 0) return -1;
+                if (pos >= dataEnd) {
+                    // 有些包 csize 写着 0 或偏小（流式写入/data descriptor），继续读到本地头不会结束，靠 Inflater 自己判断
+                    eof = true;
+                    return -1;
+                }
+                int n = (int) Math.min(l, dataEnd - pos);
+                f.seek(pos);
+                int r = f.read(b, off, n);
+                if (r <= 0) { eof = true; return -1; }
+                pos += r;
+                return r;
+            }
+            @Override public void close() {
+                inf.end();
+            }
+        };
+        InflaterInputStream iis = new InflaterInputStream(rawIn, inf, 64 * 1024);
+        return iis;
+    }
+
+    /** 读条目开头几个字节（用于魔数嗅探）；失败返回 0 */
+    private static int readHead(RandomAccessFile raf, Ent e, byte[] out) {
+        try {
+            InputStream in = openEntry(raf, e, new long[1]);
+            try {
+                int got = 0;
+                while (got < out.length) {
+                    int r = in.read(out, got, out.length - got);
+                    if (r <= 0) break;
+                    got += r;
+                }
+                return got;
+            } finally {
+                try { in.close(); } catch (IOException ignored) {}
+            }
         } catch (Throwable t) {
-            return false;
-        } finally {
-            if (in != null) try { in.close(); } catch (IOException ignored) {}
+            return 0;
         }
     }
 
-    private static Hit findHit(ZipFile zf) {
-        java.util.Enumeration<? extends ZipEntry> en = zf.entries();
-        java.util.List<ZipEntry> candidates = new java.util.ArrayList<>();
-        while (en.hasMoreElements()) {
-            ZipEntry e = en.nextElement();
-            if (e.isDirectory()) continue;
-            String base = cleanBase(e.getName());
-            if (base == null) continue;
-            String ext = extOf(base);
+    private static boolean isN64MagicBytes(byte[] b) {
+        if (b == null || b.length < 4) return false;
+        int v = ((b[0] & 0xff) << 24) | ((b[1] & 0xff) << 16) | ((b[2] & 0xff) << 8) | (b[3] & 0xff);
+        return v == 0x80371240 || v == 0x37804012 || v == 0x40123780 || v == 0x12408037;
+    }
+
+    /** 压缩包内命中 ROM 的条目信息 */
+    private static final class Hit {
+        Ent entry;
+        String baseName;   // 去掉目录后的文件名
+        String outName;    // 解压后的文件名（魔数嗅探识别时改为 .z64，保证核心按 N64 路由）
+        String ext;
+        String platform;
+    }
+
+    private static Hit makeHit(Ent e, String outName, String ext, String platform) {
+        Hit h = new Hit();
+        h.entry = e;
+        h.baseName = outName;
+        h.outName = outName;
+        h.ext = ext;
+        h.platform = platform;
+        return h;
+    }
+
+    private static Hit findHit(RandomAccessFile raf, List<Ent> entries) {
+        List<Ent> candidates = new ArrayList<>();
+        for (Ent e : entries) {
+            if (e.base == null) continue;
+            String ext = extOf(e.base);
             String plat = platformForExt(ext);
-            if (plat != null) return makeHit(e, base, ext, plat);
+            if (plat != null) return makeHit(e, e.base, ext, plat);
             // 扩展名不认识的大文件先记为候选（例如 N64 ROM 被命名成 .bin/.rom）
-            if (candidates.size() < 16) {
-                long sz = e.getSize();
-                if (sz >= 64 * 1024 && sz <= 128L * 1024 * 1024) candidates.add(e);
+            if (candidates.size() < 16 && e.usize >= 64 * 1024 && e.usize <= 128L * 1024 * 1024) {
+                candidates.add(e);
             }
         }
         // 按文件头魔数兜底识别 N64 ROM，解压后统一改名 .z64 交给 N64 核心
-        for (ZipEntry e : candidates) {
-            if (isN64Magic(zf, e)) {
-                String base = cleanBase(e.getName());
-                if (base == null) continue;
+        byte[] head = new byte[4];
+        for (Ent e : candidates) {
+            int n = readHead(raf, e, head);
+            if (n == 4 && isN64MagicBytes(head)) {
+                String base = e.base;
                 String ext = extOf(base);
                 String stem = ext.isEmpty() ? base : base.substring(0, base.length() - ext.length() - 1);
                 if (stem.isEmpty()) stem = "rom";
@@ -160,6 +417,10 @@ public final class RomZip {
         }
         return null;
     }
+
+    // ------------------------------------------------------------------
+    // 对外接口
+    // ------------------------------------------------------------------
 
     /**
      * 判断 zip 内 ROM 的平台（n64/psp/ps1/gba）；打不开或包内没有可运行 ROM 返回 null。
@@ -171,15 +432,16 @@ public final class RomZip {
 
     public static String platformOfZip(File zip) {
         if (zip == null || !zip.isFile()) return null;
-        ZipFile zf = null;
+        RandomAccessFile raf = null;
         try {
-            zf = open(zip);
-            Hit h = findHit(zf);
+            raf = new RandomAccessFile(zip, "r");
+            List<Ent> entries = readEntries(raf, raf.length());
+            Hit h = findHit(raf, entries);
             return h == null ? null : h.platform;
         } catch (Throwable t) {
             return null;
         } finally {
-            if (zf != null) try { zf.close(); } catch (IOException ignored) {}
+            if (raf != null) try { raf.close(); } catch (IOException ignored) {}
         }
     }
 
@@ -232,21 +494,25 @@ public final class RomZip {
         File dir = new File(cacheBase, CACHE_SUB);
         if (!dir.isDirectory() && !dir.mkdirs()) return null;
 
-        ZipFile zf = null;
+        RandomAccessFile raf = null;
         try {
-            zf = open(file);
-            Hit h = findHit(zf);
+            raf = new RandomAccessFile(file, "r");
+            List<Ent> entries = readEntries(raf, raf.length());
+            Hit h = findHit(raf, entries);
             if (h == null) return null;
             String base = sanitizeBase(file.getName());
             String key = base + "_" + file.length() + "_"
                     + Long.toHexString(file.lastModified());
             // 同一 zip 解到独立子目录，解压后的文件名保持包内原名（N64 的 .srm 存档名也随之稳定）
             File keyDir = new File(dir, key);
-            File target = new File(keyDir, h.outName);
+            // 输出文件名再做一次安全处理（不能被解码出路径分隔符）
+            String safeName = h.outName.replace('/', '_').replace('\\', '_');
+            if (safeName.isEmpty()) safeName = "rom.z64";
+            File target = new File(keyDir, safeName);
 
-            long expect = h.entry.getSize();
+            long expect = h.entry.usize;
             boolean ok = target.isFile() && target.length() > 0
-                    && (expect < 0 || target.length() == expect);
+                    && (expect <= 0 || target.length() == expect);
             if (!ok) {
                 if (!keyDir.isDirectory() && !keyDir.mkdirs()) return null;
                 // 清理同一压缩包的旧解压目录（zip 内容被替换 / mtime 变了）
@@ -259,13 +525,13 @@ public final class RomZip {
                         }
                     }
                 }
-                File tmp = new File(keyDir, h.outName + ".part");
+                File tmp = new File(keyDir, safeName + ".part");
                 //noinspection ResultOfMethodCallIgnored
                 tmp.delete();
                 InputStream in = null;
                 FileOutputStream out = null;
                 try {
-                    in = zf.getInputStream(h.entry);
+                    in = openEntry(raf, h.entry, new long[1]);
                     out = new FileOutputStream(tmp);
                     byte[] buf = new byte[64 * 1024];
                     int n;
@@ -281,7 +547,7 @@ public final class RomZip {
                     if (!tmp.renameTo(target)) {
                         // rename 失败（少见）时直接拷贝替换
                         FileOutputStream direct = new FileOutputStream(target);
-                        FileInputStream fis = new FileInputStream(tmp);
+                        java.io.FileInputStream fis = new java.io.FileInputStream(tmp);
                         try {
                             byte[] b = new byte[64 * 1024];
                             int r;
@@ -305,7 +571,7 @@ public final class RomZip {
                     if (out != null) try { out.close(); } catch (IOException ignored) {}
                 }
                 if (!target.isFile() || target.length() <= 0
-                        || (expect >= 0 && target.length() != expect)) {
+                        || (expect > 0 && target.length() != expect)) {
                     return null;
                 }
             }
@@ -313,54 +579,62 @@ public final class RomZip {
         } catch (Throwable t) {
             return null;
         } finally {
-            if (zf != null) try { zf.close(); } catch (IOException ignored) {}
+            if (raf != null) try { raf.close(); } catch (IOException ignored) {}
         }
     }
 
+    /** 非 zip 文件头部特征：用于诊断提示是 rar/7z 改了后缀还是别的 */
+    private static String sniffContainer(File f) {
+        RandomAccessFile raf = null;
+        try {
+            raf = new RandomAccessFile(f, "r");
+            byte[] b = new byte[8];
+            int n = raf.read(b);
+            if (n >= 6 && b[0] == 'R' && b[1] == 'a' && b[2] == 'r' && b[3] == '!' && b[4] == 0x1a && b[5] == 0x07) return "RAR 压缩包";
+            if (n >= 6 && b[0] == '7' && b[1] == 'z' && b[2] == (byte) 0xbc && b[3] == (byte) 0xaf && b[4] == 0x27 && b[5] == 0x1c) return "7z 压缩包";
+            if (n >= 4 && b[0] == 'P' && b[1] == 'K' && (b[2] == 3 || b[2] == 5) && (b[3] == 4 || b[3] == 6)) return "ZIP";
+            if (n >= 4 && (b[0] & 0xff) == 0x80 && (b[1] & 0xff) == 0x37 && (b[2] & 0xff) == 0x12 && (b[3] & 0xff) == 0x40) return "N64 ROM(.z64) 未压缩";
+        } catch (Throwable ignored) {
+        } finally {
+            if (raf != null) try { raf.close(); } catch (IOException ignored) {}
+        }
+        return null;
+    }
+
     /**
-     * 诊断信息（给网页「我的」页展示）：打开方式、条目数、识别结果与包内前几个文件名。
-     * 用于排查「zip 被归到 GBA」这类识别失败。
+     * 诊断信息（给网页「我的」页展示）：能否解析、条目数、前几个文件名、识别结果。
      */
     public static String diagnose(File zip) {
         if (zip == null || !zip.isFile()) return "文件不存在";
         long kb = zip.length() / 1024;
-        ZipFile zf = null;
+        RandomAccessFile raf = null;
         try {
-            String mode;
+            raf = new RandomAccessFile(zip, "r");
+            List<Ent> entries;
             try {
-                zf = new ZipFile(zip);
-                mode = "UTF-8";
-            } catch (Throwable t1) {
-                try {
-                    zf = new ZipFile(zip, Charset.forName("GBK"));
-                    mode = "GBK回退(" + t1.getClass().getSimpleName() + ")";
-                } catch (Throwable t2) {
-                    return zip.getName() + " (" + kb + "KB): 打不开 zip：" + t1.getClass().getSimpleName()
-                            + ": " + t1.getMessage() + " / GBK: " + t2.getClass().getSimpleName() + ": " + t2.getMessage();
-                }
+                entries = readEntries(raf, raf.length());
+            } catch (Throwable t) {
+                String cs = sniffContainer(zip);
+                return zip.getName() + " (" + kb + "KB): 解析失败 " + t.getMessage()
+                        + (cs != null && !"ZIP".equals(cs) ? "（实际是 " + cs + "，请解压或改成正确后缀后重新放入）" : "");
             }
             StringBuilder sb = new StringBuilder();
-            sb.append(zip.getName()).append(" (").append(kb).append("KB) 打开=").append(mode);
-            int total = 0;
-            java.util.List<String> names = new java.util.ArrayList<>();
-            java.util.Enumeration<? extends ZipEntry> en = zf.entries();
-            while (en.hasMoreElements() && total < 300) {
-                ZipEntry e = en.nextElement();
-                total++;
-                if (!e.isDirectory() && names.size() < 8) {
-                    names.add(e.getName() + "(" + (e.getSize() / 1024) + "KB)");
+            sb.append(zip.getName()).append(" (").append(kb).append("KB) 条目=").append(entries.size());
+            List<String> names = new ArrayList<>();
+            for (Ent e : entries) {
+                if (e.base != null && names.size() < 8) {
+                    names.add(e.base + "(" + (e.usize / 1024) + "KB)");
                 }
             }
-            Hit h;
-            try { h = findHit(zf); } catch (Throwable t) { h = null; }
-            sb.append(" 条目=").append(total).append(" 识别=")
-              .append(h == null ? "未识别→GBA" : (h.platform + ":" + h.outName));
+            Hit h = null;
+            try { h = findHit(raf, entries); } catch (Throwable ignored) {}
+            sb.append(" 识别=").append(h == null ? "未识别→GBA" : (h.platform + ":" + h.outName));
             if (!names.isEmpty()) sb.append(" 内容=").append(names);
             return sb.toString();
         } catch (Throwable t) {
             return zip.getName() + " (" + kb + "KB): 诊断异常 " + t.getClass().getSimpleName() + ": " + t.getMessage();
         } finally {
-            if (zf != null) try { zf.close(); } catch (IOException ignored) {}
+            if (raf != null) try { raf.close(); } catch (IOException ignored) {}
         }
     }
 }
