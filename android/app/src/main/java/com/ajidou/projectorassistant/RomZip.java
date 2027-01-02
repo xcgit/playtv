@@ -66,40 +66,92 @@ public final class RomZip {
     /** 压缩包内命中 ROM 的条目信息 */
     private static final class Hit {
         ZipEntry entry;
-        String baseName;   // 去掉目录后的文件名
+        String baseName;   // 去掉目录后的文件名（展示/记录）
+        String outName;    // 解压后的文件名（魔数嗅探识别时改为 .z64，保证核心按 N64 路由）
         String ext;
         String platform;
+    }
+
+    private static Hit makeHit(ZipEntry e, String outName, String ext, String platform) {
+        Hit h = new Hit();
+        h.entry = e;
+        h.baseName = outName;
+        h.outName = outName;
+        h.ext = ext;
+        h.platform = platform;
+        return h;
     }
 
     private static ZipFile open(File zip) throws IOException {
         try {
             return new ZipFile(zip);
-        } catch (IllegalArgumentException e) {
-            // 包内中文文件名非 UTF-8（常见于 Windows 打包的 GBK 名），退回 GBK 再试
+        } catch (IOException | IllegalArgumentException e) {
+            // 包内文件名不是 UTF-8（Windows 中文名 GBK 打包的 zip 常会让默认解析直接抛错，
+            // 表现为整个 zip 认不出来）→ 退回 GBK 重新打开
             return new ZipFile(zip, Charset.forName("GBK"));
+        }
+    }
+
+    /** 条目文件名是否可用（跳过目录、__MACOSX 与隐藏文件），返回去目录后的文件名 */
+    private static String cleanBase(String raw) {
+        if (raw == null) return null;
+        String norm = raw.replace('\\', '/');
+        if (norm.endsWith("/")) return null;
+        if (norm.startsWith("__MACOSX/") || norm.indexOf("/.") >= 0) return null;
+        String base = norm.substring(norm.lastIndexOf('/') + 1);
+        if (base.isEmpty() || base.startsWith(".")) return null;
+        return base;
+    }
+
+    /** 读条目头 4 字节判断是否为 N64 ROM 魔数（.z64/.n64/.v64 及字交换变体） */
+    private static boolean isN64Magic(ZipFile zf, ZipEntry e) {
+        InputStream in = null;
+        try {
+            in = zf.getInputStream(e);
+            byte[] b = new byte[4];
+            int got = 0;
+            while (got < 4) {
+                int r = in.read(b, got, 4 - got);
+                if (r <= 0) break;
+                got += r;
+            }
+            if (got < 4) return false;
+            int v = ((b[0] & 0xff) << 24) | ((b[1] & 0xff) << 16) | ((b[2] & 0xff) << 8) | (b[3] & 0xff);
+            return v == 0x80371240 || v == 0x37804012 || v == 0x40123780 || v == 0x12408037;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (in != null) try { in.close(); } catch (IOException ignored) {}
         }
     }
 
     private static Hit findHit(ZipFile zf) {
         java.util.Enumeration<? extends ZipEntry> en = zf.entries();
+        java.util.List<ZipEntry> candidates = new java.util.ArrayList<>();
         while (en.hasMoreElements()) {
             ZipEntry e = en.nextElement();
             if (e.isDirectory()) continue;
-            String n = e.getName();
-            if (n == null) continue;
-            String norm = n.replace('\\', '/');
-            if (norm.startsWith("__MACOSX/") || norm.indexOf("/.") >= 0) continue;
-            String base = norm.substring(norm.lastIndexOf('/') + 1);
-            if (base.isEmpty() || base.startsWith(".")) continue;
+            String base = cleanBase(e.getName());
+            if (base == null) continue;
             String ext = extOf(base);
             String plat = platformForExt(ext);
-            if (plat == null) continue;
-            Hit h = new Hit();
-            h.entry = e;
-            h.baseName = base;
-            h.ext = ext;
-            h.platform = plat;
-            return h;
+            if (plat != null) return makeHit(e, base, ext, plat);
+            // 扩展名不认识的大文件先记为候选（例如 N64 ROM 被命名成 .bin/.rom）
+            if (candidates.size() < 8) {
+                long sz = e.getSize();
+                if (sz >= 512 * 1024 && sz <= 128L * 1024 * 1024) candidates.add(e);
+            }
+        }
+        // 按文件头魔数兜底识别 N64 ROM，解压后统一改名 .z64 交给 N64 核心
+        for (ZipEntry e : candidates) {
+            if (isN64Magic(zf, e)) {
+                String base = cleanBase(e.getName());
+                if (base == null) continue;
+                String ext = extOf(base);
+                String stem = ext.isEmpty() ? base : base.substring(0, base.length() - ext.length() - 1);
+                if (stem.isEmpty()) stem = "rom";
+                return makeHit(e, stem + ".z64", "z64", "n64");
+            }
         }
         return null;
     }
@@ -185,7 +237,7 @@ public final class RomZip {
                     + Long.toHexString(file.lastModified());
             // 同一 zip 解到独立子目录，解压后的文件名保持包内原名（N64 的 .srm 存档名也随之稳定）
             File keyDir = new File(dir, key);
-            File target = new File(keyDir, h.baseName);
+            File target = new File(keyDir, h.outName);
 
             long expect = h.entry.getSize();
             boolean ok = target.isFile() && target.length() > 0
@@ -202,7 +254,7 @@ public final class RomZip {
                         }
                     }
                 }
-                File tmp = new File(keyDir, h.baseName + ".part");
+                File tmp = new File(keyDir, h.outName + ".part");
                 //noinspection ResultOfMethodCallIgnored
                 tmp.delete();
                 InputStream in = null;
