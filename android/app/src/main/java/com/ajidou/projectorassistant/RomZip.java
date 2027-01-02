@@ -97,9 +97,14 @@ public final class RomZip {
         if (raw == null) return null;
         String norm = raw.replace('\\', '/');
         if (norm.endsWith("/")) return null;
-        if (norm.startsWith("__MACOSX/") || norm.indexOf("/.") >= 0) return null;
-        String base = norm.substring(norm.lastIndexOf('/') + 1);
-        if (base.isEmpty() || base.startsWith(".")) return null;
+        String base = null;
+        for (String seg : norm.split("/")) {
+            if (seg.isEmpty() || ".".equals(seg)) continue; // 跳过 "./" 前缀、重复斜杠（部分工具整包带 ./）
+            if ("..".equals(seg)) return null;
+            if (seg.startsWith(".")) return null;            // 隐藏文件/目录（.DS_Store 等）
+            if ("__MACOSX".equals(seg)) return null;
+            base = seg;
+        }
         return base;
     }
 
@@ -137,9 +142,9 @@ public final class RomZip {
             String plat = platformForExt(ext);
             if (plat != null) return makeHit(e, base, ext, plat);
             // 扩展名不认识的大文件先记为候选（例如 N64 ROM 被命名成 .bin/.rom）
-            if (candidates.size() < 8) {
+            if (candidates.size() < 16) {
                 long sz = e.getSize();
-                if (sz >= 512 * 1024 && sz <= 128L * 1024 * 1024) candidates.add(e);
+                if (sz >= 64 * 1024 && sz <= 128L * 1024 * 1024) candidates.add(e);
             }
         }
         // 按文件头魔数兜底识别 N64 ROM，解压后统一改名 .z64 交给 N64 核心
@@ -307,6 +312,53 @@ public final class RomZip {
             return target;
         } catch (Throwable t) {
             return null;
+        } finally {
+            if (zf != null) try { zf.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    /**
+     * 诊断信息（给网页「我的」页展示）：打开方式、条目数、识别结果与包内前几个文件名。
+     * 用于排查「zip 被归到 GBA」这类识别失败。
+     */
+    public static String diagnose(File zip) {
+        if (zip == null || !zip.isFile()) return "文件不存在";
+        long kb = zip.length() / 1024;
+        ZipFile zf = null;
+        try {
+            String mode;
+            try {
+                zf = new ZipFile(zip);
+                mode = "UTF-8";
+            } catch (Throwable t1) {
+                try {
+                    zf = new ZipFile(zip, Charset.forName("GBK"));
+                    mode = "GBK回退(" + t1.getClass().getSimpleName() + ")";
+                } catch (Throwable t2) {
+                    return zip.getName() + " (" + kb + "KB): 打不开 zip：" + t1.getClass().getSimpleName()
+                            + ": " + t1.getMessage() + " / GBK: " + t2.getClass().getSimpleName() + ": " + t2.getMessage();
+                }
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append(zip.getName()).append(" (").append(kb).append("KB) 打开=").append(mode);
+            int total = 0;
+            java.util.List<String> names = new java.util.ArrayList<>();
+            java.util.Enumeration<? extends ZipEntry> en = zf.entries();
+            while (en.hasMoreElements() && total < 300) {
+                ZipEntry e = en.nextElement();
+                total++;
+                if (!e.isDirectory() && names.size() < 8) {
+                    names.add(e.getName() + "(" + (e.getSize() / 1024) + "KB)");
+                }
+            }
+            Hit h;
+            try { h = findHit(zf); } catch (Throwable t) { h = null; }
+            sb.append(" 条目=").append(total).append(" 识别=")
+              .append(h == null ? "未识别→GBA" : (h.platform + ":" + h.outName));
+            if (!names.isEmpty()) sb.append(" 内容=").append(names);
+            return sb.toString();
+        } catch (Throwable t) {
+            return zip.getName() + " (" + kb + "KB): 诊断异常 " + t.getClass().getSimpleName() + ": " + t.getMessage();
         } finally {
             if (zf != null) try { zf.close(); } catch (IOException ignored) {}
         }

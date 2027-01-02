@@ -827,6 +827,23 @@ public class AssistantServer extends NanoHTTPD {
         try {
             ver = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName;
         } catch (Exception ignore) {}
+        StringBuilder zd = new StringBuilder("[");
+        zd.append(quote("扫描目录: " + romDir.getAbsolutePath() + " (可读=" + romDir.canRead() + ") | "
+                + uploadDir.getAbsolutePath()));
+        int zn = 0;
+        for (File dir : new File[]{romDir, uploadDir}) {
+            File[] list = dir.listFiles();
+            if (list == null) continue;
+            for (File f : list) {
+                if (zn >= 12) break;
+                if (!f.isFile() || !f.getName().toLowerCase().endsWith(".zip")) continue;
+                String d;
+                try { d = RomZip.diagnose(f); } catch (Throwable t) { d = f.getName() + " 诊断异常:" + t; }
+                zd.append(",").append(quote(d));
+                zn++;
+            }
+        }
+        zd.append("]");
         return "{\"version\":" + quote("v" + ver)
                 + ",\"device\":" + quote(deviceName)
                 + ",\"ip\":" + quote(ip)
@@ -835,6 +852,7 @@ public class AssistantServer extends NanoHTTPD {
                 + ",\"qrcode\":" + (qr == null ? "null" : quote(qr))
                 + ",\"android\":true"
                 + ",\"platform\":\"Android\""
+                + ",\"zipDiag\":" + zd
                 + ",\"storage\":{\"total\":" + quote(humanSize(total))
                 + ",\"used\":" + quote(humanSize(total - avail))
                 + ",\"free\":" + quote(humanSize(avail)) + "}}";

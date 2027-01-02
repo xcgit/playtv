@@ -71,7 +71,7 @@
 ```
 .
 ├── projector_assistant.py          # Python 版服务（FastAPI，端口 8899）
-├── 投影仪助手.apk                   # 预编译安装包（v7.34 / versionCode 94）
+├── 投影仪助手.apk                   # 预编译安装包（v7.35 / versionCode 95）
 └── android/                        # Android 工程
     ├── app/
     │   ├── build.gradle            # 构建配置（SDK 34，arm64-v8a / armeabi-v7a）
@@ -196,6 +196,7 @@ python projector_assistant.py
 
 ## 版本
 
+- **v7.35**（versionCode 95）：排查「zip 被归到 GBA」——①修复包内条目带 `./` 前缀（部分压缩工具整包路径形如 `./game.z64`）被误当隐藏文件跳过的问题；②魔数嗅探下限降到 64KB、候选条目扩到 16 个；③网页「我的」页新增「ZIP 识别诊断」：逐个列出 Download/上传目录里的 zip 的打开方式（UTF-8/GBK 回退/失败原因）、条目数、前 8 个条目名与大小、识别结果（如 `识别=n64:Super Mario 64.z64` 或 `未识别→GBA`），用于定位识别失败原因；空分类提示引导查看诊断。
 - **v7.34**（versionCode 94）：ZIP 识别健壮性——①`ZipFile` 默认 UTF-8 打开失败时（Windows 中文名 GBK 打包的 zip 会直接抛错，导致整包认不出来、只能落到 GBA 分类）自动退回 GBK 重试；②包内 ROM 扩展名不认识时（如 `.bin`/`.rom`）按文件头魔数嗅探 N64 ROM（`80 37 12 40` 等四种字节序），识别为 N64 并解压改名 `.z64` 交给核心；③网页「我的」页会显示应用版本号，可用于核对是否已装上对应版本。
 - **v7.33**（versionCode 93）：ROM 支持 ZIP 压缩包——新增 `RomZip` 工具：扫描游戏时打开 `.zip` 看包内 ROM 扩展名自动归到对应平台（`.n64/.z64/.v64`→N64、`.iso/.cso/.zso/.pbp/.elf/.prx`→PSP、`.chd/.img`→PS1、`.gba/.gb/.gbc`→GBA，支持 UTF-8 与 GBK 文件名）；启动时把包内单文件 ROM 解压到应用缓存（`cache/romzip/<压缩包名_大小_mtime>/<包内原名>`，同一 zip 直接复用、换包自动清理旧目录），再把解压路径交给核心，因此 N64/PSP/PS1/GBA 的 zip 都能直接玩；存档与即时存档仍按原 zip 名定位（N64 的 `.srm` 用包内 ROM 名，保持稳定）。`bin/cue`、`m3u` 这类多文件格式不支持从 zip 直接运行。
 - **v7.32**（versionCode 92）：N64 画面后处理补齐——桥的上屏 blit 着色器升级为与 GBA 同公式的片元处理：①**清晰度增强**（灰度 `(77R+150G+29B)/256` → 对比度/饱和度拉伸 → 5 采样 unsharp，0 关/1 弱/2 中/3 强，默认中）；②**CRT 扫描线**（游戏像素奇数行压暗，0 关/弱/中/强）；③**画面旋转** 0°/90°/180°/270°，顺时针在纹理坐标上重排，旋转 90°/270° 后按 3:4 重新等比居中；④滤镜档（清晰像素=最近邻 / 平滑=双线性）决定 FBO 纹理采样过滤。后处理全部在 N64 帧边界 blit（GPU）内完成，手机预览回读的窗口帧已是最终画面（`EmuRenderer.setDirectPost(true)` 避免 Java 再次旋转）；`diag` 追加 `rot/sharp/crt`。

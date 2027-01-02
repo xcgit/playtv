@@ -538,6 +538,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC
     </section>
     <section id="tab-me" class="tab-page">
       <div class="info-card"><h3>设备信息</h3><div id="infoRows"></div></div>
+      <div class="info-card"><h3>🧪 ZIP 识别诊断</h3><div id="zipDiag" style="font-size:11px;line-height:1.65;word-break:break-all;color:var(--muted)">加载中…</div></div>
       <div class="info-card">
         <h3>📋 剪贴板互传</h3>
         <div style="font-size:12px;color:var(--muted);margin-bottom:8px">手机与投影仪之间传文字，输 WiFi 密码 / 网址很方便</div>
@@ -1398,6 +1399,7 @@ async function init(){
     $('deviceName').textContent=S.info.device+'  ·  '+(S.info.version||'v3.3');
     $('addrUrl').textContent=S.info.url;
     if(S.info.qrcode)$('qrWrap').innerHTML='<img src="'+S.info.qrcode+'" alt="扫码访问">';
+    if($('zipDiag'))$('zipDiag').innerHTML=(S.info.zipDiag&&S.info.zipDiag.length)?S.info.zipDiag.map(x=>'<div>'+esc(x)+'</div>').join(''):'（无诊断数据）';
     const st=S.info.storage;
     $('infoRows').innerHTML='<div class="info-row"><span>应用版本</span><span style="color:var(--primary);font-weight:700">'+esc(S.info.version||'v3.2')+'</span></div>'+
       '<div class="info-row"><span>设备名称</span><span>'+esc(S.info.device)+'</span></div>'+
@@ -1434,7 +1436,7 @@ function renderGameList(){
   const box=$('gameList');
   if(!S.games.length){$('gameFilter').innerHTML='';box.innerHTML='<div class="empty">🎮 还没找到游戏<br><span style="font-size:12px">把 GBA(.gba/.gb/.gbc)、PSP(.iso/.cso/.pbp)、PS1(.bin/.cue/.chd)、N64(.n64/.z64/.v64) 游戏放进投影仪 Download 目录，再点「刷新」。单文件 ROM 也可以打包成 .zip（N64/PSP/PS1/GBA 均可，启动时自动解压）。PSP/PS1/N64 已同时支持 32 位与 64 位设备。</span></div>';return;}
   const shown=S.gameFilter==='all'?S.games:S.games.filter(g=>platKey(g)===S.gameFilter);
-  if(!shown.length){box.innerHTML='<div class="empty">这个分类下还没有游戏<br><span style="font-size:12px">把对应 ROM 放进 Download 目录再点「刷新」</span></div>';return;}
+  if(!shown.length){box.innerHTML='<div class="empty">这个分类下还没有游戏<br><span style="font-size:12px">把对应 ROM 放进 Download 目录再点「刷新」；如 .zip 出现在 GBA 分类，请到「我的」页查看「ZIP 识别诊断」</span></div>';return;}
   const groups=(S.gameFilter==='all')?PLATS:PLATS.filter(p=>p.key===S.gameFilter);
   const platColor={GBA:'#059669',PSP:'#5b4fd6',PS1:'#dc2626',N64:'#d97706'};
   let html='';
